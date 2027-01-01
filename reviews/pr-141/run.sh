@@ -10,7 +10,7 @@
 # then names yours, and the result says so.
 # Limits: $0.50 and 5 minutes for each call, 4 calls for each repair.
 set -u
-PR=${PR:-226c1bc3315a728beb6c6ccb1334038b80e737c1}
+PR=${PR:-7975647f041f15c9b4cc07d961302bedca40c4cb}
 BOX=bst141; CLAUDE=${CLAUDE:-claude}; HERE=$(cd "$(dirname "$0")" && pwd)
 X=/home/ubuntu/pr/experiments/blood-sweat-tears
 T=mcp__lovablood__

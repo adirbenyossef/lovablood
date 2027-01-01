@@ -8,22 +8,25 @@ for f in accept/accept_tests.blood accept/package.blood tears.oath.json; do cmp 
 echo "uncommitted files: $(git -C "$APP" status --porcelain | wc -l)"
 git -C "$APP" log --format='%h %s' | head -5
 echo "against the original tip splitter:"; for f in app.blood app_tests.blood; do diff "$WORK/lovablood/examples/tip-splitter/$f" "$APP/app/$f" && echo "$f: identical"; done
-# Held out: the agent never saw this. Every bill from $0.01 to $30, each tip in the app, 1 to 7 people.
+# Held out: the agent never saw this. Bills from $30.01 to $1,000, where the PR's own sweep stops, every tip up to 30%
+# and as many people as the app allows.
 C=$(mktemp -d); cp -r "$APP/." "$C/"; cat > "$C/accept/heldout_tests.blood" <<'B'
 namespace accept
 
-test "held out: every small bill, each tip, 1 to 7 people" {
-    for bill in 1..3001u64 {
-        for tip in [15u64, 18, 20, 25] {
+test "held out: larger bills, tips up to 30 percent, 1 to 50 people" {
+    let bill: u64 = 3001
+    while bill < 100_000 {
+        for tip in 0..31u64 {
             let exact = bill * 100 + bill * tip
             let total = exact / 100
             if exact % 100 >= 50 { total += 1 }
-            for people in 1..8u64 {
+            for people in [1u64, 2, 3, 7, 13, 50] {
                 let each = total / people
                 if total % people > 0 { each += 1 }
                 assert app.share(bill, tip, people) == each
             }
         }
+        bill += 89
     }
 }
 B
