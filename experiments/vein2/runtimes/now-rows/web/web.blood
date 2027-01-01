@@ -1,0 +1,93 @@
+/// Connects `app` to a browser. Nothing here is specific to one app.
+namespace web
+
+pub struct Session {
+    model: app.Model
+    view: vein.View<app.Msg>
+    cmds: vein.Cmds<app.Msg>
+    sights: Vec<vein.Sight> = []
+}
+
+pub fn Session.new() -> Session {
+    let s = Session { model: app.Model {}, view: vein.View.new<app.Msg>(), cmds: vein.Cmds.new<app.Msg>() }
+    app.start(mut s.model, mut s.cmds)
+    s.redraw()
+    s
+}
+
+pub fn Session.redraw(mut s: Session) {
+    let v = vein.View.new<app.Msg>()
+    v.sights = s.sights.clone()
+    app.draw(s.model, mut v)
+    s.view = move v
+}
+
+/// Handles one event: 0 is a click, 1 is new text in a field, 2 is the answer to a command,
+/// 3 is the address of the page that opened, 4 is a watched table that changed.
+pub fn Session.event(mut s: Session, kind: u32, ix: u64, status: u64, text: str) -> bool {
+    if kind == 5 { vein.saw(mut s.sights, text, ix, status); s.redraw(); return true }
+    let msg: Option<app.Msg> = match kind {
+        0 => s.view.clicks.get_cloned(ix)
+        1 => {
+            let v = vein.View.asking<app.Msg>(ix, text)
+            v.sights = s.sights.clone()
+            app.draw(s.model, mut v)
+            std.mem.replace(mut v.found, .None)
+        }
+        2 => s.cmds.answer(ix, status, text)
+        3 => { s.cmds.visit(text); s.cmds.moved.get_cloned(0) }
+        4 => {
+            let at = s.cmds.watched.get_cloned(ix) ?? return false
+            s.cmds.reply = vein.Reply { status, body: text.clone() }
+            .Some(at.1.clone())
+        }
+        _ => .None
+    }
+    let .Some(msg) = move msg else { return false }
+    app.on(mut s.model, move msg, mut s.cmds)
+    s.redraw()
+    true
+}
+
+/// Fills `out` with as much of `text` as fits and returns the full length.
+priv fn copy_out(text: str, mut out: [u8]) -> u32 {
+    let b = std.bytes.of_str(text)
+    let n = std.num.min(b.len(), out.len())
+    for i in 0..n { out[i] = b[i] }
+    b.len().to_u32()
+}
+
+@export("vein_open")
+pub fn vein_open() -> u64 { std.hot.box_new<Session>(Session.new()) }
+
+@export("vein_event")
+pub fn vein_event(h: u64, kind: u32, ix: u64, status: u64, text: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return false }
+    defer { std.hot.box_put<Session>(h, move s) }
+    s.event(kind, ix, status, std.text.from_utf8_lossy(text))
+}
+
+@export("vein_html")
+pub fn vein_html(h: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return 0u32 }
+    defer { std.hot.box_put<Session>(h, move s) }
+    copy_out(s.view.out, mut out)
+}
+
+/// The commands asked for since the last call, as a JSON array. A short `out` keeps them queued.
+@export("vein_cmds")
+pub fn vein_cmds(h: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return 0u32 }
+    defer { std.hot.box_put<Session>(h, move s) }
+    let n = copy_out(std.json.encode(s.cmds.wire), mut out)
+    if n.to_u64() <= out.len() { s.cmds.wire.clear() }
+    n
+}
+
+/// What the page says about itself to search engines, as JSON.
+@export("vein_about")
+pub fn vein_about(h: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return 0u32 }
+    defer { std.hot.box_put<Session>(h, move s) }
+    copy_out("{\"title\":${std.json.encode(app.TITLE)},\"about\":${std.json.encode(s.view.about)},\"picture\":${std.json.encode(s.view.picture)}}", mut out)
+}

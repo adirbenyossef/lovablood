@@ -1,0 +1,3 @@
+body { font: 14px/1.4 system-ui, sans-serif; margin: 16px } .bar { display: flex; gap: 8px }
+.orders { height: 600px; width: 900px; overflow: auto; overflow-anchor: none } .open { background: #fee }
+.row { display: grid; grid-template-columns: 1fr 2fr 2fr 1fr 1fr 1fr; height: 29px; box-sizing: border-box; border-bottom: 1px solid #ddd; align-items: center }

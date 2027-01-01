@@ -1,0 +1,31 @@
+/* A plain, working base for the examples: layout, fields, buttons and states. Give your own app a
+   look that fits its subject. */
+:root { --ink: #1c1f23; --soft: #5b626b; --line: #d5d9de; --paper: #fff; --accent: #0b5cad; --problem: #a3190f; color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.5 system-ui, sans-serif; }
+.page { max-width: 620px; margin: 0 auto; padding: 40px 20px 80px; }
+.nav { display: flex; gap: 20px; max-width: 620px; margin: 0 auto; padding: 20px 20px 0; }
+.here { color: var(--ink); font-weight: 600; text-decoration: none; }
+h1 { font-size: 34px; line-height: 1.15; margin: 0 0 20px; }
+h2 { font-size: 19px; margin: 0; }
+a { color: var(--accent); }
+button, input, textarea, select { font: inherit; color: inherit; }
+input, textarea, select { width: 100%; padding: 11px 12px; border: 1px solid #858d97; border-radius: 8px; background: var(--paper); }
+textarea { min-height: 130px; }
+button, .primary, .upload { display: inline-block; padding: 11px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); cursor: pointer; }
+.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; text-decoration: none; }
+.plain { border-color: transparent; color: var(--accent); padding: 11px 8px; }
+.choice.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+:focus-visible, .upload:focus-within { outline: 3px solid var(--accent); outline-offset: 2px; }
+.stack { display: grid; gap: 12px; justify-items: start; margin: 0 0 20px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+.wide { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { border-bottom: 1px solid var(--line); margin: 0; padding: 6px 0; }
+.card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 0 0 16px; }
+.photo { display: block; max-width: 100%; border-radius: 8px; }
+/* The file input is there for the keyboard and for screen readers, but only its label shows. */
+.upload input { position: absolute; width: 1px; height: 1px; opacity: 0; padding: 0; }
+.big { font-size: 52px; font-weight: 700; margin: 24px 0 0; }
+.quiet { color: var(--soft); }
+.problem { color: var(--problem); }

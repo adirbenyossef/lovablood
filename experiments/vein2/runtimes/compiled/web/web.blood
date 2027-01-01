@@ -7,6 +7,7 @@ pub struct Session {
     view: vein.View<app.Msg>
     cmds: vein.Cmds<app.Msg>
     steps: vein.Change
+    sights: Vec<vein.Sight> = []
 }
 
 pub fn Session.new() -> Session {
@@ -16,12 +17,21 @@ pub fn Session.new() -> Session {
 }
 
 /// Draws the whole page: for a page that no server drew, for tests, and when something didn't fit.
-pub fn Session.redraw(mut s: Session) { let v = vein.View.new<app.Msg>(); app.draw(s.model, mut v); s.view = move v }
+pub fn Session.redraw(mut s: Session) { let v = vein.View.new<app.Msg>(); v.sights = s.sights.clone(); app.draw(s.model, mut v); s.view = move v }
 
 /// What `msg` changes on the page, as steps.
-pub fn Session.handle(mut s: Session, move msg: app.Msg) {
-    let hit = app.vx_hit(msg)
+pub fn Session.handle(mut s: Session, move msg: app.Msg) { let hit = app.vx_hit(msg); let sights = s.sights.clone(); s.change(hit, .Some(msg), move sights) }
+
+/// Someone scrolled a long list. That is no message, and the model stays as it is.
+pub fn Session.scrolled(mut s: Session, key: str, first: u64, count: u64) {
+    let sights = s.sights.clone()
+    vein.saw(mut sights, key, first, count)
+    s.change(vein.Hit { mask: app.VX_SIGHT, loose: 0, look: true }, .None, move sights)
+}
+
+priv fn Session.change(mut s: Session, hit: vein.Hit, move msg: Option<app.Msg>, move sights: Vec<vein.Sight>) {
     let v = vein.View.new<app.Msg>()
+    v.sights = s.sights.clone()
     v.change.words = std.mem.replace(mut s.steps.words, std.bytes.Bytes.new())
     v.change.text = std.mem.replace(mut s.steps.text, std.bytes.Bytes.new())
     v.change.lost = s.steps.lost || hit.mask & app.VX_RAW != 0
@@ -35,7 +45,9 @@ pub fn Session.handle(mut s: Session, move msg: app.Msg) {
         v.change.back(0)
         v.change.looking = false; v.change.looked = true
     }
-    app.on(mut s.model, move msg, mut s.cmds)
+    if move msg is .Some(said) { app.on(mut s.model, move said, mut s.cmds) }
+    v.sights = sights.clone()
+    s.sights = move sights
     if hit.mask != 0 && !v.change.lost {
         v.mode = .Turn
         v.change.rows = std.mem.take(mut s.model.vx.rows)
@@ -53,16 +65,19 @@ pub fn Session.handle(mut s: Session, move msg: app.Msg) {
 /// The message of an element, which its keys name from the outside in.
 pub fn Session.sent(s: Session, typed: bool, way: str, text: str) -> Option<app.Msg> {
     let v = vein.View.seeking<app.Msg>(way.split("\u{1f}"), typed, text)
+    v.sights = s.sights.clone()
     app.draw(s.model, mut v)
     std.mem.replace(mut v.found, .None)
 }
 
 /// Handles one event by number, as the smoke tests do it: see `vein_call` for what the browser sends.
 pub fn Session.event(mut s: Session, kind: u32, ix: u64, status: u64, text: str) -> bool {
+    if kind == 5 { s.scrolled(text, ix, status); return true }
     let msg: Option<app.Msg> = match kind {
         0 => { s.redraw(); s.view.clicks.get_cloned(ix) }
         1 => {
             let v = vein.View.asking<app.Msg>(ix, text)
+            v.sights = s.sights.clone()
             app.draw(s.model, mut v)
             std.mem.replace(mut v.found, .None)
         }

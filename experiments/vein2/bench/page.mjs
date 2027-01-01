@@ -1,12 +1,12 @@
 // Runs in the page, in every browser: one workload, many times. The server gets the samples.
 const q = new URLSearchParams(location.search), rounds = +(q.get('rounds') ?? 15), warm = +(q.get('warm') ?? 3)
-const key = k => document.querySelector(`[data-key="${k}"]`), rows = () => document.querySelectorAll('.orders tr')
+const key = k => document.querySelector(`[data-key="${k}"]`), rows = () => document.querySelectorAll('.orders tr, .orders .row')
 const post = () => new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0) })
 const painted = async () => { await new Promise(requestAnimationFrame); await post() }
 const click = k => key(k).click()
 const type = (k, text) => { const n = key(k); n.focus(); n.value = text; n.dispatchEvent(new InputEvent('input', { bubbles: true })) }
 const check = (ok, what) => { if (!ok) throw new Error('wrong page after ' + what) }
-const N = 10000, cell = (r, c) => rows()[r].cells[c].textContent
+const N = 10000, cell = (r, c) => (rows()[r].cells ?? rows()[r].children)[c].textContent
 // What each operation does, and how the page has to look afterwards.
 const suites = {
   table: {
@@ -35,6 +35,21 @@ const suites = {
       ['reverse', () => click('reverse'), () => cell(0, 0) === '19999'],
       ['filter', () => type('find', 'Ada'), () => rows().length === 50 && [...rows()].every(r => r.cells[1].textContent.includes('Ada'))],
       ['unfilter', () => type('find', ''), () => rows().length === 50],
+      ['clear', () => click('clear'), () => rows().length === 0],
+    ],
+  },
+  // The same 10,000 orders in `v.rows`.
+  scroll: {
+    before: async () => {},
+    ops: [
+      ['fill', () => click('fill'), () => rows().length === 40 && cell(39, 0) === '10039'],
+      ['cell', () => click('cell'), () => cell(25, 4) === '1801'],
+      ['insert', () => click('insert'), () => rows().length === 40 && cell(0, 0) === '20000'],
+      ['delete', () => rows()[1].querySelector('button').click(), () => rows().length === 40 && cell(1, 0) === '10001'],
+      ['swap', () => click('swap'), () => cell(1, 0) === '10040'],
+      ['reverse', () => click('reverse'), () => cell(0, 0) === '19999'],
+      ['filter', () => type('find', 'Ada'), () => rows().length === 40 && [...rows()].every(r => r.children[1].textContent.includes('Ada'))],
+      ['unfilter', () => type('find', ''), () => rows().length === 40],
       ['clear', () => click('clear'), () => rows().length === 0],
     ],
   },

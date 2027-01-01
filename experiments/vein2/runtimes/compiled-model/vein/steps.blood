@@ -1,0 +1,233 @@
+/// What a message changed, as steps for the browser. Nothing is kept between messages: what was on the page follows from
+/// the model before the message. `Look` reads that, and only where elements can come, go or move. `Turn` writes the steps.
+namespace vein
+
+pub const NONE: u64 = 0xffff_ffff_ffff_ffff
+
+pub const IN: u32 = 1
+pub const OUT: u32 = 2
+pub const SHELL: u32 = 3
+pub const TEXT: u32 = 4
+pub const VALUE: u32 = 5
+pub const FILL: u32 = 6
+pub const WHOLE: u32 = 7
+pub const REMOVE: u32 = 8
+pub const CLEAR: u32 = 9
+pub const INSERT: u32 = 10
+pub const MOVE: u32 = 11
+
+/// What one message can change: `veinc` reads that from `on`. `loose` is what may have changed in rows nobody named, and
+/// `look` says whether the page has to be looked at before the message is handled.
+@derive(Copy)
+pub struct Hit { pub mask: u64, pub loose: u64, pub look: bool }
+
+/// The rows that a message wrote into. `veinc` adds one to the model, and a call in front of each such line.
+@derive(Eq)
+pub struct Journal { pub rows: Vec<(u64, u64)> = [] }
+pub fn Journal.touch(mut j: Journal, list: u64, at: u64) { if !j.rows.any({ r => r.0 == list && r.1 == at }) { j.rows.push((list, at)) } }
+
+@derive(Copy)
+pub struct Flags { pub own: bool = false, pub words: bool = false, pub sub: bool = false, pub shape: bool = false, pub raw: bool = false }
+pub fn Flags.any(f: Flags) -> bool { f.own || f.words || f.sub || f.shape || f.raw }
+
+/// An element as it was: hashes of its opening tag and its words, where the next one beside it is, and its key.
+@derive(Copy)
+priv struct Was { key: u64, site: u64, shell: u64 = 0, words: u64 = 0, end: u32, at: u32, len: u32, used: bool = false }
+
+@derive(Copy)
+pub struct Loop { pub list: u64, pub gated: bool, pub at: u64, pub blind: bool }
+
+/// A child in its new place: one that was there, or a new one and where its HTML is.
+@derive(Copy)
+priv struct Child { old: u64, at: u32, len: u32, from: u32 = 0, to: u32 = 0 }
+priv struct Level { listed: bool, next: u64, end: u64 = 0, places: Option<Map<u64, u64>> = .None, now: Vec<Child> = [] }
+
+pub struct Change {
+    pub dirty: u64 = 0
+    pub loose: u64 = 0
+    pub rows: Vec<(u64, u64)> = []
+    pub frames: Vec<(u64, u64)> = []
+    /// Which line of the app draws the element at hand, and through which calls of helpers it came there.
+    pub site: u64 = 0
+    pub call: u64 = 0
+    /// The key of an element that another line draws now.
+    priv redo: Option<str> = .None
+    pub loops: Vec<Loop> = []
+    pub now: Flags = Flags {}
+    pub listed: bool = false
+    pub blind: bool = false
+    pub looked: bool = false
+    pub looking: bool = false
+    /// The element that is at hand, among those that were looked at.
+    pub mine: u64 = 0xffff_ffff_ffff_ffff
+    pub from: u64 = 0
+    /// Something didn't fit. The page is then drawn as a whole.
+    pub lost: bool = false
+    priv was: Vec<Was> = []
+    priv names: str = ""
+    priv next: u64 = 0
+    priv levels: Vec<Level> = []
+    priv trail: Vec<str> = []
+    priv flushed: u64 = 0
+    priv fresh: str = ""
+    pub words: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub text: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn Change.new() -> Change { Change {} }
+
+pub fn hash(s: str) -> u64 { std.hash.xxh64(std.bytes.of_str(s), 0) }
+pub fn key_of(tag: str, key: str) -> u64 { std.hash.xxh64(std.bytes.of_str(key), hash(tag)) }
+
+/// How many UTF-16 units `b` has.
+priv fn units(b: [u8]) -> u32 {
+    let tails: u32 = 0
+    let wide: u32 = 0
+    for i in 0..b.len() { tails += if b[i] & 0xc0u8 == 0x80u8 { 1u32 } else { 0u32 }; wide += if b[i] >= 0xf0u8 { 1u32 } else { 0u32 } }
+    b.len().to_u32() - tails + wide
+}
+priv fn Change.put(mut c: Change, s: str) { let b = std.bytes.of_str(s); c.words.push_u32_le(units(b)); c.text.push_bytes(b) }
+
+/// The browser only goes into an element when something in it changed.
+priv fn Change.go(mut c: Change) { while c.flushed < c.trail.len() { c.words.push_u32_le(IN); let k = c.trail[c.flushed].clone(); c.put(k); c.flushed += 1 } }
+
+pub fn Change.say(mut c: Change, op: u32, key: str, s: str) { c.go(); c.words.push_u32_le(op); c.put(key); c.put(s) }
+pub fn Change.says(mut c: Change, op: u32, key: str, s: str, old: u64) {
+    let h = hash(s)
+    if c.looking { c.was[old].words = h; return }
+    if old == NONE || c.was[old].words != h { c.say(op, key, s) }
+}
+pub fn Change.shell(mut c: Change, key: str, s: str, old: u64) {
+    let h = hash(s)
+    if c.looking { c.was[old].shell = h; return }
+    if old == NONE || c.was[old].shell != h { c.say(SHELL, key, s) }
+}
+
+pub fn Change.look(mut c: Change, key: u64, name: str) {
+    c.mine = c.was.len()
+    c.was.push(Was { key, site: c.call ^ c.site, end: c.mine.to_u32() + 1, at: c.names.len().to_u32(), len: name.len().to_u32() })
+    c.names.push(name)
+}
+
+/// Finds the element among those that were there. 1 when it is new, 2 when another line of the app draws it now.
+pub fn Change.turn(mut c: Change, key: u64, name: str) -> u8 {
+    c.mine = NONE
+    if c.blind || !c.looked { return 0u8 }
+    if !c.listed {
+        if c.next < c.was.len() && c.was[c.next].key == key { c.mine = c.next; c.next = c.was[c.next].end.to_u64() } else { c.lost = true }
+        return 0u8
+    }
+    let n = c.levels.len() - 1
+    let i = c.levels[n].next
+    if i < c.levels[n].end && c.was[i].key == key && !c.was[i].used { c.mine = i; c.levels[n].next = c.was[i].end.to_u64() }
+    else {
+        if c.levels[n].places is .None {
+            let all: Map<u64, u64> = Map.new()
+            while i < c.levels[n].end { all.insert(c.was[i].key, i); i = c.was[i].end.to_u64() }
+            c.levels[n].places = .Some(all)
+        }
+        if c.levels[n].places is .Some(p) && p.lookup(key) is .Some(x) && !c.was[x].used { c.mine = x; if c.levels[n].next == x { c.levels[n].next = c.was[x].end.to_u64() } }
+    }
+    if c.mine == NONE {
+        let at = c.names.len().to_u32()
+        c.names.push(name)
+        c.levels[n].now.push(Child { old: NONE, at, len: name.len().to_u32() })
+        return 1u8
+    }
+    c.was[c.mine].used = true
+    c.levels[n].now.push(Child { old: c.mine, at: c.was[c.mine].at, len: c.was[c.mine].len })
+    if c.was[c.mine].site != c.call ^ c.site { c.redo = .Some(name.clone()); return 2u8 }
+    0u8
+}
+
+/// The HTML of a new child is written.
+pub fn Change.came(mut c: Change, mut out: str) {
+    if std.mem.replace(mut c.redo, .None) is .Some(key) { c.say(WHOLE, key, out); out.clear(); return }
+    let n = c.levels.len() - 1
+    let i = c.levels[n].now.len() - 1
+    c.levels[n].now[i].from = c.fresh.len().to_u32()
+    c.fresh.push(out)
+    c.levels[n].now[i].to = c.fresh.len().to_u32()
+    out.clear()
+}
+
+pub fn Change.down(mut c: Change, key: str, shape: bool, old: u64) { if !c.looking { c.trail.push(key.clone()) }; c.into(shape, old) }
+pub fn Change.up(mut c: Change, old: u64) {
+    c.back(old)
+    if !c.looking {
+        let _ = c.trail.pop() ?? ""
+        if c.flushed > c.trail.len() { c.words.push_u32_le(OUT); c.flushed -= 1 }
+    }
+}
+
+pub fn Change.into(mut c: Change, shape: bool, old: u64) {
+    c.levels.push(Level { listed: c.listed, next: if old == NONE { 0 } else { old + 1 }, end: if old == NONE || c.looking { 0 } else { c.was[old].end.to_u64() } })
+    if shape && !c.looking && old == NONE { c.lost = true }
+    c.listed = shape
+    if old != NONE { c.next = old + 1 }
+}
+pub fn Change.back(mut c: Change, old: u64) {
+    let l = c.levels.pop() ?? return
+    if c.looking { if old != NONE { c.was[old].end = c.was.len().to_u32() } }
+    else { if c.listed && old != NONE { c.order(l.now, old) }; if old != NONE { c.next = c.was[old].end.to_u64() } }
+    c.listed = l.listed
+}
+
+priv fn Change.name(c: Change, at: u32, len: u32) -> str { c.names[at.to_u64()..(at + len).to_u64()].clone() }
+
+/// Takes out what is gone, and brings the rest into its new order with as few moves as there can be.
+priv fn Change.order(mut c: Change, now: Vec<Child>, old: u64) {
+    let i = old + 1
+    let end = c.was[old].end.to_u64()
+    let gone: Vec<u64> = []
+    let stay: u64 = 0
+    while i < end { if c.was[i].used { stay += 1 } else { gone.push(i) }; i = c.was[i].end.to_u64() }
+    if gone.len() > 0 && stay == 0 { c.go(); c.words.push_u32_le(CLEAR) }
+    else { for g in gone { c.go(); c.words.push_u32_le(REMOVE); let k = c.name(c.was[g].at, c.was[g].len); c.put(k) } }
+    let still = in_order(now)
+    let j: u64 = 0
+    while j < now.len() {
+        if now[j].old != NONE && still[j] { j += 1; continue }
+        c.go()
+        if now[j].old != NONE { c.words.push_u32_le(MOVE); let k = c.name(now[j].at, now[j].len); c.put(k); c.after(now, j); j += 1; continue }
+        // New ones beside each other go together.
+        let z = j
+        while z + 1 < now.len() && now[z + 1].old == NONE { z += 1 }
+        c.words.push_u32_le(INSERT)
+        c.after(now, j)
+        let html = c.fresh[now[j].from.to_u64()..now[z].to.to_u64()].clone()
+        c.put(html)
+        j = z + 1
+    }
+}
+priv fn Change.after(mut c: Change, now: Vec<Child>, j: u64) {
+    if j == 0 { c.words.push_u32_le(0); return }
+    c.words.push_u32_le(1)
+    let k = c.name(now[j - 1].at, now[j - 1].len)
+    c.put(k)
+}
+
+/// The longest run of old places that only goes up. Those elements stay where they are, and the others move.
+priv fn in_order(now: Vec<Child>) -> Vec<bool> {
+    let keep = Vec.filled<bool>(now.len(), false)
+    // Nearly always nothing moved.
+    let last: u64 = 0
+    let sorted = true
+    for x in now { if x.old != NONE { if x.old < last { sorted = false; break }; last = x.old } }
+    if sorted { return Vec.filled<bool>(now.len(), true) }
+    let tails: Vec<u64> = []
+    let before = Vec.filled<u64>(now.len(), NONE)
+    for i in 0..now.len() {
+        let x = now[i].old
+        if x == NONE { continue }
+        let lo: u64 = 0
+        let hi = tails.len()
+        while lo < hi { let mid = (lo + hi) / 2; if now[tails[mid]].old < x { lo = mid + 1 } else { hi = mid } }
+        if lo > 0 { before[i] = tails[lo - 1] }
+        if lo == tails.len() { tails.push(i) } else { tails[lo] = i }
+    }
+    if tails.len() == 0 { return keep }
+    let at = tails[tails.len() - 1]
+    while at != NONE { keep[at] = true; at = before[at] }
+    keep
+}

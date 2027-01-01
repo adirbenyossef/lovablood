@@ -12,7 +12,7 @@ cp "$ROOT"/vein/*.blood "$ROOT/vein/host.js" "$STAGE/vein/"; rm -f "$STAGE"/vein
 cp "$ROOT/starter/web/web.blood" "$ROOT/starter/web/smoke_tests.blood" "$ROOT/starter/web/package.blood" "$STAGE/web/"
 cp "$ROOT/starter/app/package.blood" "$STAGE/app/"
 case $APP in
-  table|fuzz|keyed|window) cp apps/$APP/app.blood apps/$APP/style.css "$STAGE/app/" ;;
+  table|fuzz|keyed|window|static|scroll) cp apps/$APP/app.blood apps/$APP/style.css "$STAGE/app/" ;;
   tip) cp "$ROOT"/examples/tip-splitter/app*.blood "$ROOT/examples/style.css" "$STAGE/app/" ;;
   ex-*) cp "$ROOT/examples/${APP#ex-}"/*.blood "$STAGE/app/"; cp "$ROOT/examples/style.css" "$STAGE/app/"; [ -f "$ROOT/examples/${APP#ex-}/style.css" ] && cp "$ROOT/examples/${APP#ex-}/style.css" "$STAGE/app/" || true ;;
   sun) D=${SUN:-/tmp/sun/where-s-the-sun/app}; cp "$D"/*.blood "$D/style.css" "$STAGE/app/"

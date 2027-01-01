@@ -12,6 +12,9 @@ pub enum Mode { Draw, Look, Turn, Seek }
 
 /// What `draw` writes into.
 pub struct View<Msg> {
+    /// What `rows` says about the next element, and which rows are in sight.
+    priv sized: str = ""
+    pub sights: Vec<Sight> = []
     pub out: str = ""
     pub clicks: Vec<Msg> = []
     pub inputs: u64 = 0
@@ -57,6 +60,7 @@ pub fn View.at<Msg>(mut v: View<Msg>, site: u64, own: u64, words: u64, sub: u64,
     if v.hint.len() > 0 { v.hint = "" }
     if v.feels.len() > 0 { v.feels = "" }
     v.off = false
+    if v.sized.len() > 0 { v.sized = "" }
     false
 }
 
@@ -108,7 +112,7 @@ priv fn View.meet<Msg>(mut v: View<Msg>, tag: str, key: str) -> Act {
         }
     }
 }
-priv fn View.drop_said<Msg>(mut v: View<Msg>) { v.says.clear(); v.hint = ""; v.feels = ""; v.off = false }
+priv fn View.drop_said<Msg>(mut v: View<Msg>) { v.says.clear(); v.hint = ""; v.feels = ""; v.off = false; v.sized = "" }
 
 /// After the last thing of an element was written.
 priv fn View.over_with<Msg>(mut v: View<Msg>, act: Act) { if act == .Fresh { v.mode = .Turn; v.change.came(mut v.out) } }
@@ -178,6 +182,7 @@ priv fn View.open<Msg>(mut v: View<Msg>, tag: str, key: str, class: str) {
     if feel.len() > 0 { v.attr("data-feel", feel) }
     let hint = std.mem.replace(mut v.hint, "")
     if hint.len() > 0 { v.attr("data-tip", hint); v.attr("aria-description", hint) }
+    if v.sized.len() > 0 { let more = std.mem.replace(mut v.sized, ""); v.out.push(more) }
     // Without a type, the browser takes a button for the one that sends the form around it.
     if tag == "button" { v.attr("type", "button") }
     let off = std.mem.replace(mut v.off, false)
@@ -661,3 +666,48 @@ pub fn View.frame<Msg>(mut v: View<Msg>, key: str, class: str, src: str, title: 
 
 /// Writes `markup` as it is. Only for constants in your own code, such as an inline SVG.
 pub fn View.trusted<Msg>(mut v: View<Msg>, markup: str) { if v.mode == .Draw { v.out.push(markup) } }
+
+/// Which rows of a long list are on the page. The browser says it when someone scrolls, and the app never sees it.
+@derive(Copy)
+pub struct Sight { pub key: u64, pub first: u64, pub count: u64 }
+pub fn saw(mut all: Vec<Sight>, key: str, first: u64, count: u64) {
+    let k = std.hash.xxh64(std.bytes.of_str(key), 0)
+    for i in 0..all.len() { if all[i].key == k { all[i] = Sight { key: k, first, count: std.num.min(count, 400) }; return } }
+    all.push(Sight { key: k, first, count: std.num.min(count, 400) })
+}
+
+priv fn in_sight(all: Vec<Sight>, key: u64, total: u64) -> (u64, u64) {
+    for s in all { if s.key == key { let n = std.num.min(s.count, total); return (std.num.min(s.first, total - n), n) } }
+    (0, std.num.min(40, total))
+}
+
+/// A long list that only draws the rows in sight: `v.rows("orders", "orders", m.rows.len(), 29) { i, mut v => ... }` draws row `i`
+/// of that many, each of them `height` pixels high. Its class needs a height and `overflow: auto`. The rows keep their keys.
+pub fn View.rows<Msg>(mut v: View<Msg>, key: str, class: str, total: u64, height: u64, row: (move u64, mut View<Msg>) -> ()) {
+    let k = std.hash.xxh64(std.bytes.of_str(key), 0)
+    let (first, count) = in_sight(v.sights, k, total)
+    let f = v.change.now
+    let act = v.meet("div", key)
+    if act == .Skip || act == .Target { return }
+    let old = v.change.mine
+    let fresh = act == .Draw || act == .Fresh
+    v.sized = " role=\"list\" tabindex=\"0\" data-rows=\"$height\" data-total=\"$total\""
+    v.tagging = !fresh
+    if act != .Down { v.open("div", key, class); let _ = v.mid(act, key, old) }
+    if act == .Patch { v.change.down(key, false, old); v.change.now = Flags { own: f.shape, sub: f.sub, shape: f.shape } }
+    if act == .Down { v.deep += 1 }
+    let inner = if fresh { Act.Draw } else { v.meet("div", "all") }
+    let mine = v.change.mine
+    if fresh || inner == .Patch { v.sized = " style=\"box-sizing:border-box;height:${total * height}px;padding-top:${first * height}px\""; v.tagging = !fresh; v.open("div", "all", ""); let _ = v.mid(inner, "all", mine) }
+    if inner == .Patch { v.change.down("all", f.shape, mine) }
+    if inner == .Down { v.deep += 1 }
+    if fresh || inner == .Patch || inner == .Down {
+        for k in 0..count { let i = k + first; v.sized = " role=\"listitem\""; v.aria("posinset", "${i + 1}"); v.aria("setsize", "$total"); row(move i, mut v) }
+    }
+    v.sized = ""; v.says.clear()
+    if inner == .Down { v.deep -= 1 }
+    if inner == .Patch { v.change.up(mine) }
+    if act == .Down { v.deep -= 1 }
+    if act == .Patch { v.change.up(old) }
+    if fresh { v.close("div"); v.close("div"); v.over_with(act) }
+}

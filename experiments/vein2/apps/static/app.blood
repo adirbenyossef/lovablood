@@ -1,0 +1,28 @@
+/// A page that only says something: nothing to press, type or load.
+namespace app
+
+pub const TITLE: str = "Blood types"
+
+pub fn data() -> vein.Data { vein.Data {} }
+
+@derive(Eq)
+pub enum Msg { Nothing }
+
+pub struct Model { pub quiet: bool = true }
+
+pub fn start(mut _m: Model, mut _cmds: vein.Cmds<Msg>) {}
+
+const TYPES: [(str, str, str); 4] = [("O-", "Everyone", "O-"), ("O+", "O+, A+, B+, AB+", "O+, O-"), ("A+", "A+, AB+", "A+, A-, O+, O-"), ("AB+", "AB+", "Everyone")]
+
+pub fn draw(_m: Model, mut v: vein.View<Msg>) {
+    v.el("main", "page", "page") { mut v =>
+        v.text("h1", "title", "", "Who can give to whom")
+        v.text("p", "lead", "quiet", "Red cells only. A hospital always tests first.")
+        v.el("table", "types", "orders") { mut v =>
+            for t in TYPES { v.el("tr", t.0, "") { mut v => v.text("td", "type", "", t.0); v.text("td", "to", "", t.1); v.text("td", "from", "", t.2) } }
+        }
+        v.link("more", "", "/donate", "Where to give blood")
+    }
+}
+
+pub fn on(mut m: Model, move _msg: Msg, mut _cmds: vein.Cmds<Msg>) { m.quiet = true }

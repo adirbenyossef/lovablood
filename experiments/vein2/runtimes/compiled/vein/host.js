@@ -10,15 +10,41 @@ const memory = new Map()
 let wasm = null, session, coming = null, dead = false
 const waiting = []
 function load() {
-  return coming ??= WebAssembly.instantiateStreaming(fetch(new URL('app.wasm', base)), {}).then(({ instance }) => {
+  return coming ??= WebAssembly.instantiateStreaming(fetch(new URL('app.wasm', base)), {}).then(async ({ instance }) => {
     wasm = instance.exports
     wasm.__wasm_call_ctors?.()
     session = wasm.vein_open()
     desk = wasm.blood_alloc(room, 16) >>> 0
+    const told = resume()
     if (!root.firstElementChild) redraw()
-    step(call(255))
+    if (!told) step(call(255))
+    // What `start` asked for and the browser answers by itself comes before what people did meanwhile.
+    await null
+    lists()
     for (const e of waiting.splice(0)) if (!(e[1] instanceof Element) || e[1].isConnected) send(...e)
   })
+}
+
+// The server already answered what `start` asked for, and the page shows it. Saying the same answers again brings the
+// model to where the server's was, without drawing anything. What the server had to guess about this browser is looked
+// up first, and when a guess was wrong the app starts over by itself. True when that was all.
+function resume() {
+  const node = document.getElementById('vein-log')
+  if (!node) return false
+  const { log } = JSON.parse(node.textContent), answers = new Map(log.map(a => [a[1], a])), rest = []
+  node.remove()
+  const fits = ([op, , , text, name]) => {
+    if (op === 'load') { try { return (localStorage.getItem('vein:' + name) ?? '') === text } catch { return text === '' } }
+    if (op === 'now') { const a = JSON.parse(text), b = moment(); return a.date === b.date && a.zone === b.zone }
+    return op !== 'zone' || text === (Intl.DateTimeFormat().resolvedOptions().timeZone ?? '')
+  }
+  if (!log.every(fits)) { redraw(); return false }
+  for (const todo = commands(call(255)); todo.length;) {
+    const c = todo.shift(), a = answers.get(c.id)
+    if (a && a[0] === c.op) todo.push(...commands(call(2, c.id, a[2], a[3]))); else rest.push(c)
+  }
+  start(rest)
+  return true
 }
 
 function read(call) {
@@ -141,10 +167,20 @@ function apply(words, text) {
   }
 }
 
+function commands(n) {
+  const head = new Uint32Array(wasm.memory.buffer, desk, 4), size = head[3]
+  if (16 + head[1] + head[2] + size !== n) wrong('not a list of steps')
+  return size ? JSON.parse(dec.decode(new Uint8Array(wasm.memory.buffer, desk + n - size, size))) : []
+}
+// What is watched first, so that a list which the same message asked for counts as watched.
+function start(all) {
+  for (const c of all) if (c.op === 'watch') watch(c.a, Number(c.b))
+  for (const c of all) run(c)
+}
 function step(n) {
-  const buffer = wasm.memory.buffer, head = new Uint32Array(buffer, desk, 4), a = head[1], b = head[2], c = head[3], lost = head[0] === 0x3f4e4956
-  if (!lost && head[0] !== 0x334e4956 || 16 + a + b + c !== n) wrong('not a list of steps')
-  const text = b ? dec.decode(new Uint8Array(buffer, desk + 16 + a, b)) : '', asked = c ? dec.decode(new Uint8Array(buffer, desk + 16 + a + b, c)) : ''
+  const buffer = wasm.memory.buffer, head = new Uint32Array(buffer, desk, 4), a = head[1], b = head[2], lost = head[0] === 0x3f4e4956
+  if (!lost && head[0] !== 0x334e4956 || a & 3) wrong('not a list of steps')
+  const all = commands(n), text = b ? dec.decode(new Uint8Array(buffer, desk + 16 + a, b)) : ''
   // A copy, because a step may call into the app again.
   const words = new Uint32Array(buffer, desk + 16, a >> 2).slice()
   const had = root.contains(document.activeElement) && document.activeElement !== root ? document.activeElement : held
@@ -152,10 +188,7 @@ function step(n) {
   else if (a) try { apply(words, text) } catch (e) { console.warn(e.message); redraw() }
   settle(had)
   if (a || lost) { divideAll(); retip() }
-  // What is watched first, so that a list which the same message asked for counts as watched.
-  const all = asked ? JSON.parse(asked) : []
-  for (const c of all) if (c.op === 'watch') watch(c.a, Number(c.b))
-  for (const c of all) run(c)
+  start(all)
   // What had the focus is gone, such as a button that was pressed. An open window keeps the focus even then.
   if (gone && over.length) focusOn(over.at(-1).node)
 }
@@ -801,10 +834,25 @@ async function audit() {
   })
 }
 
+// Long lists: `rows` draws what is in sight and some more, and asks for other rows before those come to an end.
+const shown = new WeakMap()
+function sight(list) {
+  const high = +list.dataset.rows, total = +list.dataset.total, first = Math.floor(list.scrollTop / high), n = Math.ceil(list.clientHeight / high)
+  const has = shown.get(list) ?? { from: 0, count: 40 }, from = Math.min(has.from, Math.max(0, total - has.count)), end = from + has.count, spare = Math.min(4, n)
+  if ((from === 0 || first - spare >= from) && (end >= total || first + n + spare <= end)) return
+  const more = Math.max(10, n >> 1), at = Math.max(0, first - more), count = n + 2 * more
+  if (at === has.from && count === has.count) return
+  shown.set(list, { from: at, count })
+  send(5, at, count, list.dataset.key)
+}
+root.addEventListener('scroll', e => { if (e.target.dataset?.rows) sight(e.target) }, { capture: true, passive: true })
+const lists = () => { for (const list of root.querySelectorAll('[data-rows]')) sight(list) }
+addEventListener('resize', lists)
+
 // What was pressed and typed before this file was here: see boot.js. Without that file the page looks after itself.
 const before = window.vein ?? []
 window.vein = null
-if (root.dataset.now !== undefined || !root.firstElementChild) load()
+load()
 for (const [kind, e, text] of before) {
   if (!e.isConnected) continue
   if (kind === 1) send(1, e, 0, text)

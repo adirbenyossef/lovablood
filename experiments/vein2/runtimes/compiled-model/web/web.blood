@@ -1,0 +1,150 @@
+/// Connects `app` to a browser. Nothing here is specific to one app. A page that the server drew is taken over as it is:
+/// `start` runs again, which is cheap, and nothing is drawn.
+namespace web
+
+pub struct Session {
+    model: app.Model
+    view: vein.View<app.Msg>
+    cmds: vein.Cmds<app.Msg>
+    steps: vein.Change
+}
+
+pub fn Session.new() -> Session {
+    let s = Session { model: app.Model {}, view: vein.View.new<app.Msg>(), cmds: vein.Cmds.new<app.Msg>(), steps: vein.Change.new() }
+    app.start(mut s.model, mut s.cmds)
+    s
+}
+
+/// Draws the whole page: for a page that no server drew, for tests, and when something didn't fit.
+pub fn Session.redraw(mut s: Session) { let v = vein.View.new<app.Msg>(); app.draw(s.model, mut v); s.view = move v }
+
+/// What `msg` changes on the page, as steps.
+pub fn Session.handle(mut s: Session, move msg: app.Msg) {
+    let hit = app.vx_hit(msg)
+    let v = vein.View.new<app.Msg>()
+    v.change.words = std.mem.replace(mut s.steps.words, std.bytes.Bytes.new())
+    v.change.text = std.mem.replace(mut s.steps.text, std.bytes.Bytes.new())
+    v.change.lost = s.steps.lost || hit.mask & app.VX_RAW != 0
+    v.change.dirty = hit.mask; v.change.loose = hit.loose
+    let top = hit.mask & app.VX_TOP != 0
+    s.model.vx.rows.clear()
+    if hit.look && !v.change.lost {
+        v.mode = .Look; v.change.looking = true
+        v.change.look(0, ""); v.change.into(top, 0)
+        app.draw(s.model, mut v)
+        v.change.back(0)
+        v.change.looking = false; v.change.looked = true
+    }
+    app.on(mut s.model, move msg, mut s.cmds)
+    if hit.mask != 0 && !v.change.lost {
+        v.mode = .Turn
+        v.change.rows = std.mem.take(mut s.model.vx.rows)
+        let root = if v.change.looked { 0 } else { vein.NONE }
+        v.change.into(top, root)
+        app.draw(s.model, mut v)
+        v.change.back(root)
+    }
+    // Only the steps are kept. What was on the page follows from the model, whenever it is needed.
+    s.steps.words = std.mem.replace(mut v.change.words, std.bytes.Bytes.new())
+    s.steps.text = std.mem.replace(mut v.change.text, std.bytes.Bytes.new())
+    s.steps.lost = v.change.lost
+}
+
+/// The message of an element, which its keys name from the outside in.
+pub fn Session.sent(s: Session, typed: bool, way: str, text: str) -> Option<app.Msg> {
+    let v = vein.View.seeking<app.Msg>(way.split("\u{1f}"), typed, text)
+    app.draw(s.model, mut v)
+    std.mem.replace(mut v.found, .None)
+}
+
+/// Handles one event by number, as the smoke tests do it: see `vein_call` for what the browser sends.
+pub fn Session.event(mut s: Session, kind: u32, ix: u64, status: u64, text: str) -> bool {
+    let msg: Option<app.Msg> = match kind {
+        0 => { s.redraw(); s.view.clicks.get_cloned(ix) }
+        1 => {
+            let v = vein.View.asking<app.Msg>(ix, text)
+            app.draw(s.model, mut v)
+            std.mem.replace(mut v.found, .None)
+        }
+        2 => s.cmds.answer(ix, status, text)
+        3 => { s.cmds.visit(text); s.cmds.moved.get_cloned(0) }
+        4 => {
+            let at = s.cmds.watched.get_cloned(ix) ?? return false
+            s.cmds.reply = vein.Reply { status, body: text.clone() }
+            .Some(at.1.clone())
+        }
+        _ => .None
+    }
+    let .Some(msg) = move msg else { return false }
+    s.handle(move msg)
+    true
+}
+
+priv fn word(mut out: [u8], at: u64, n: u64) { for i in 0..4u64 { out[at + i] = ((n >> (i * 8)) & 255).to_u8() } }
+
+/// One event and everything that follows from it, in one call. For a click and for new text, `text` is the way to the
+/// element, and then what was typed after byte `ix`. Back come 16 bytes with a mark and three sizes, the steps, their texts,
+/// and the commands as JSON. Kind 255 asks for what is there without an event. A short `out` keeps all of it.
+@export("vein_call")
+pub fn vein_call(h: u64, kind: u32, ix: u64, status: u64, text: [u8], mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return 0u32 }
+    defer { std.hot.box_put<Session>(h, move s) }
+    if kind < 2 {
+        let cut = std.num.min(ix, text.len())
+        if s.sent(kind == 1, std.text.from_utf8_lossy(text[0..cut]), std.text.from_utf8_lossy(text[cut..text.len()])) is .Some(m) { s.handle(m.clone()) }
+    }
+    else if kind != 255 { let _ = s.event(kind, ix, status, std.text.from_utf8_lossy(text)) }
+    let cmds = if s.cmds.wire.len() > 0 { std.json.encode(s.cmds.wire) } else { "" }
+    let a = s.steps.words.len()
+    let b = s.steps.text.len()
+    let need = 16 + a + b + cmds.len()
+    if need > out.len() { return need.to_u32() }
+    word(mut out, 0, if s.steps.lost { 0x3f4e_4956 } else { 0x334e_4956 })
+    word(mut out, 4, a)
+    word(mut out, 8, b)
+    word(mut out, 12, cmds.len())
+    let _ = std.slice.copy_bytes(mut out[16..16 + a], s.steps.words.view_of())
+    let _ = std.slice.copy_bytes(mut out[16 + a..16 + a + b], s.steps.text.view_of())
+    let _ = std.slice.copy_bytes(mut out[16 + a + b..need], std.bytes.of_str(cmds))
+    s.steps.words.clear()
+    s.steps.text.clear()
+    s.steps.lost = false
+    s.cmds.wire.clear()
+    need.to_u32()
+}
+
+/// Fills `out` with as much of `text` as fits and returns the full length.
+priv fn copy_out(text: str, mut out: [u8]) -> u32 {
+    let b = std.bytes.of_str(text)
+    let n = std.num.min(b.len(), out.len())
+    for i in 0..n { out[i] = b[i] }
+    b.len().to_u32()
+}
+
+@export("vein_open")
+pub fn vein_open() -> u64 { std.hot.box_new<Session>(Session.new()) }
+
+@export("vein_html")
+pub fn vein_html(h: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return 0u32 }
+    defer { std.hot.box_put<Session>(h, move s) }
+    s.redraw()
+    copy_out(s.view.out, mut out)
+}
+
+/// What the page says about itself to search engines, as JSON.
+@export("vein_about")
+pub fn vein_about(h: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return 0u32 }
+    defer { std.hot.box_put<Session>(h, move s) }
+    s.redraw()
+    copy_out("{\"title\":${std.json.encode(app.TITLE)},\"about\":${std.json.encode(s.view.about)},\"picture\":${std.json.encode(s.view.picture)}}", mut out)
+}
+
+/// The whole model as JSON: only to measure how big it is next to the answers that lead to it.
+@export("vein_model")
+pub fn vein_model(h: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return 0u32 }
+    defer { std.hot.box_put<Session>(h, move s) }
+    copy_out(std.json.encode(s.model), mut out)
+}
