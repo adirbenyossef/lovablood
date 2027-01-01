@@ -29,7 +29,8 @@ for (const [name, a] of Object.entries(apps)) {
   for (const kind of ['word', 'logic', 'element']) {
     if (!a[kind]) continue
     const [find, put, says, key, where = 'app.blood'] = a[kind], file = `${W}/plain/${where}`, whole = readFileSync(file, 'utf8'), r = { words: [], build: [], all: [], page: [] }; let kept = true
-    for (let i = 1; i <= times; i++) {
+    const base = Date.now() % 1e9 // never an edit that the compiler's cache knows
+    for (let i = base; i < base + times; i++) {
       const old = readFileSync(file, 'utf8'); writeFileSync('/tmp/live-old.blood', old); let n = old.replace(find, put(i)); if (n === old) n = whole.replace(find, put(i)); if (n === old) throw new Error('no edit ' + kind)
       const t = performance.now(); writeFileSync(file, n)
       const quick = (await exec('/tmp/veinc', ['--words', '/tmp/live-old.blood', file])).stdout.trim()

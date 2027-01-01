@@ -25,7 +25,8 @@ for rt in ('now','compiled'):
     build()
     for name,(f,change) in edits.items():
         whole=open(f'{src}/{f}').read(); ts=[];bs=[];units=''
-        for i in range(1,times+1):
+        base=int(time.time()*10)%10**9  # never the same edit as in an earlier run, or the compiler's cache would answer
+        for i in range(base,base+times):
             new=change(whole,i); assert new!=whole,name
             open(f'{src}/{f}','w').write(new); t,b,out=build(['--self-profile']); ts.append(t); bs.append(b)
             m=re.search(r'^emit +[\d.]+ +[\d.]+ +\d+ +[\d.]+ +[\d.]+ +(\d+)/(\d+)',out,re.M); units=f'{m[2]} of {int(m[1])+int(m[2])}' if m else '?'

@@ -1,0 +1,8 @@
+
+Slow line, processor 4 times slower
+| page | KB before a press | KB with it | first paint | charts there | press at once answers after (median, worst) | press 3 s later | next visit, press at once |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| /pack-static/ | 2.0 | 0.0 | 372 |  |  |  |  |
+| /today-tip/ | 155.6 | 155.6 | 388 |  |  (lost 7 of 7) | 7, 11 | 7, 21 |
+| /todaybr-tip/ | 45.8 | 45.8 | 376 |  | 364, 374 | 8, 12 | 6, 12 |
+| /pack-tip/ | 3.2 | 60.9 | 376 |  | 653, 659 | 660, 676 | 67, 77 |

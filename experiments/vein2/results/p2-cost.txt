@@ -1,0 +1,16 @@
+| ms for each round | main thread | script | style | layout | garbage collection | collections | garbage made, MB | JS heap after, MB | WebAssembly memory, MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| now | 129 | 71 | 6 | 13 | 7.1 | 6.5 | 6.7 | 1.1 | 1.7 |
+| tape | 82 | 24 | 7 | 12 | 2.2 | 1.5 | 1.4 | 1.2 | 2.1 |
+| compiled | 89 | 33 | 6 | 11 | 2.6 | 2.2 | 2.0 | 1.1 | 1.6 |
+| ms for each round | main thread | script | style | layout | garbage collection | collections | garbage made, MB | JS heap after, MB | WebAssembly memory, MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| now | 9118 | 4062 | 539 | 2697 | 236.1 | 90.0 | 444.6 | 0.9 | 15.6 |
+| tape | 4812 | 584 | 508 | 1990 | 39.5 | 2.7 | 2.2 | 19.6 | 42.8 |
+| parts | 4895 | 509 | 568 | 2214 | 40.5 | 3.0 | 2.3 | 19.6 | 40.0 |
+| compiled | 5451 | 640 | 593 | 2472 | 36.1 | 3.3 | 3.3 | 0.9 | 27.8 |
+| vanilla | 5066 | 432 | 439 | 2457 | 67.8 | 4.0 | 5.4 | 0.8 | 0.0 |
+| ms for each round | main thread | script | style | layout | garbage collection | collections | garbage made, MB | JS heap after, MB | WebAssembly memory, MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| now-rows | 78 | 28 | 3 | 10 | 1.8 | 2.0 | 2.2 | 0.9 | 2.6 |
+| compiled | 64 | 19 | 3 | 9 | 0.2 | 0.2 | 0.2 | 1.0 | 2.8 |

@@ -1,0 +1,8 @@
+now
+  middle: Grace | 3 | 3 | 10000 orders
+  composing: に | 1 | 1 | 10000 orders ; にほ | 2 | 2 | 10000 orders ; 日本 | 2 | 2 | 10000 orders
+  focus after deleting its own row: BODY
+compiled
+  middle: Grace | 3 | 3 | 10000 orders
+  composing: に | 1 | 1 | 10000 orders ; にほ | 2 | 2 | 10000 orders ; 日本 | 2 | 2 | 10000 orders
+  focus after deleting its own row: BODY

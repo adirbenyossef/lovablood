@@ -1,0 +1,12 @@
+{
+ "tries": 150,
+ "stopped": 62,
+ "went": 88,
+ "hung": 0,
+ "outside": 0,
+ "scripts": 0,
+ "kinds": {
+  "vein: not a list of steps": 62
+ },
+ "redrawn": 20
+}

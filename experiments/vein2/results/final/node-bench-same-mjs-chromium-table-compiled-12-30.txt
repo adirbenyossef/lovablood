@@ -1,0 +1,1 @@
+table-compiled seed 30 {"steps":12,"kinds":{"reverse":1,"fill":1,"drop":10},"problem":null,"last":"drop","redrawn":0} 

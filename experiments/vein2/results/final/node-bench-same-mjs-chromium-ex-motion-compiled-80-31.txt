@@ -1,0 +1,1 @@
+ex-motion-compiled seed 31 {"steps":80,"kinds":{"quiet":7,"tab":9,"reload":2,"like":7,"hello":10,"glass":11,"open":12,"given":6,"send":1,"name":4,"words":11},"problem":null,"last":"glass","redrawn":0} 

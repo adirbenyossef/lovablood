@@ -1,0 +1,1 @@
+scroll-compiled seed 29 {"steps":60,"kinds":{"reverse":5,"cell":5,"insert":5,"clear":8,"swap":5,"find":3,"fill":5,"drop":24},"problem":null,"last":"clear","redrawn":0} 

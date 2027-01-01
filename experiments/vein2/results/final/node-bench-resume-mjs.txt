@@ -1,0 +1,12 @@
+ok  a page that only says something asks for its style and nothing else
+ok  Tip Splitter shows with boot.js alone: no WebAssembly and no host.js
+ok  its first press changes one text, and every element of the server stays: characterData:count
+ok  typing that begins before the app is there keeps its text, focus and caret
+ok  someone who was here before gets their setting without a press: 4 changes
+ok  the Sun app shows its charts from the server with boot.js alone
+ok  its first press goes on from the server's answers: weather asked 0 times, 111 changes
+ok  an error drawn by the server ("Open-Meteo has a problem right now (error 503). Try again in") can be tried again, and then the charts come
+ok  a wrong guess of the time zone: the app starts over and asks for the weather itself and shows it
+ok  kept wishes that the server could not know win over its page
+ok  a page whose files are gone loads the new version once and keeps what was typed
+ok  no inline code: all of it runs under a policy without unsafe-inline for scripts

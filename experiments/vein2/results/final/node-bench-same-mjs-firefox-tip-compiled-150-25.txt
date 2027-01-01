@@ -1,0 +1,1 @@
+tip-compiled seed 25 {"steps":150,"kinds":{"tip":81,"bill":21,"fewer":21,"more":27},"problem":null,"last":"more","redrawn":0} 

@@ -1,0 +1,8 @@
+
+Slow line, processor 4 times slower
+| page | KB before a press | KB with it | first paint | charts there | press at once answers after (median, worst) | press 3 s later | next visit, press at once |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| /today-sun/ | 542.0 | 542.0 | 504 | 3499 | 53, 59 | 59, 105 | 55, 66 |
+| /todaybr-sun/ | 168.0 | 168.0 | 452 | 1722 | 56, 86 | 53, 63 | 63, 83 |
+| /pack-sun/ | 183.8 | 183.8 | 500 | 2076 | 51, 73 | 60, 76 | 56, 86 |
+| /pack-sun/?data | 21.6 | 171.5 | 540 | 272 | 1310, 1397 | 1267, 1354 | 17, 34 |

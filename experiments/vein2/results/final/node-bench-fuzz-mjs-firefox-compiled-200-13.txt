@@ -1,0 +1,1 @@
+firefox compiled seed 13 {"steps":200,"elements":8415,"kept":6356,"lost":0,"focusLost":0,"problem":null} 

@@ -1,0 +1,1 @@
+sun-compiled seed 22 {"steps":80,"kinds":{"unit":8,"region":3,"sun":1,"pin":26,"compare":15,"warmer":3,"rain":3,"find":1,"open":15,"to":2,"from":1,"more":1,"cooler":1},"problem":null,"last":"compare","redrawn":0} 

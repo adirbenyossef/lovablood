@@ -1,0 +1,168 @@
+checks 1
+checks 1
+checks 51
+checks 51
+checks 101
+checks 1
+checks 1
+checks 151
+checks 1
+checks 51
+checks 51
+checks 1
+checks 1
+checks 51
+checks 101
+checks 151
+checks 201
+checks 251
+checks 301
+checks 351
+checks 1
+checks 1
+checks 1
+checks 51
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 51
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 51
+checks 101
+checks 51
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 51
+checks 101
+checks 151
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 51
+checks 1
+checks 1
+checks 51
+checks 1
+checks 1
+DIFF /front/home/center/box/ask/row/attach/INPUT: aria-label=Attach pictures, PDFs or text files|multiple=|style=caret-color: transparent !important;|type=file FOR aria-label=Attach pictures, PDFs or text files|multiple=|type=file
+DIFF /front/home/center/box/ask/row/attach/INPUT: aria-label=Attach pictures, PDFs or text files|multiple=|style=|type=file FOR aria-label=Attach pictures, PDFs or text files|multiple=|type=file
+DIFF /front/home/center/box/ask/words/draft: aria-label=Ask Lovablood to create an app that...|class=draft|data-input=|data-key=draft|placeholder=Ask Lovablood to create an app that...|style= FOR aria-label=Ask Lovablood to create an app that...|class=draft|data-input=|data-key=draft|placeholder=Ask Lovablood to create an app that...
+checks 1
+DIFF /front/home/center/box/ask/words/draft: aria-label=Ask Lovablood to create an app that...|class=draft|data-input=|data-key=draft|placeholder=Ask Lovablood to create an app that...|style=caret-color: transparent !important; FOR aria-label=Ask Lovablood to create an app that...|class=draft|data-input=|data-key=draft|placeholder=Ask Lovablood to create an app that...
+checks 51
+checks 51
+DIFF /space/side/question-1798836315254/options/own/own-answer: aria-label=Write your own...|data-input=|data-key=own-answer|placeholder=Write your own...|style=|type=text|value= FOR aria-label=Write your own...|data-input=|data-key=own-answer|placeholder=Write your own...|type=text|value=
+DIFF /space/side/box/ask/row/drop/INPUT: aria-label=Attach pictures, PDFs or text files|multiple=|style=|type=file FOR aria-label=Attach pictures, PDFs or text files|multiple=|type=file
+checks 101
+DIFF /space/side/box/ask/row/drop/INPUT: aria-label=Attach pictures, PDFs or text files|multiple=|style=caret-color: transparent !important;|type=file FOR aria-label=Attach pictures, PDFs or text files|multiple=|type=file
+checks 101
+DIFF /space/side/box/ask/words/draft: aria-label=Your request|class=draft|data-input=|data-key=draft|placeholder=Ask for a change...|style= FOR aria-label=Your request|class=draft|data-input=|data-key=draft|placeholder=Ask for a change...
+DIFF /space/side/box/ask/words/draft: aria-label=Your request|class=draft|data-input=|data-key=draft|placeholder=Ask for a change...|style=caret-color: transparent !important; FOR aria-label=Your request|class=draft|data-input=|data-key=draft|placeholder=Ask for a change...
+checks 151
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Can't decide? FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Can't decide?
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=S FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=S
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=St FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=St
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Sti FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Sti
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Stil FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Stil
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Still FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Still  FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still 
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Still u FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still u
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Still un FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still un
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Still und FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still und
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Still unde FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still unde
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Still undec FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still undec
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Still undeci FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still undeci
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Still undecid FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still undecid
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Still undecide FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still undecide
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Still undecided FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still undecided
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=|type=text|value=Still undecided? FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still undecided?
+DIFF /space/side/picked/text/new-text: aria-label=New text|data-input=|data-key=new-text|placeholder=New text|style=caret-color: transparent !important;|type=text|value=Still undecided? FOR aria-label=New text|data-input=|data-key=new-text|placeholder=New text|type=text|value=Still undecided?
+checks 151
+checks 201
+checks 201
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 251
+checks 1
+DIFF /front/home/center/box/ask/row/attach/INPUT: aria-label=Attach pictures, PDFs or text files|multiple=|style=caret-color: transparent !important;|type=file FOR aria-label=Attach pictures, PDFs or text files|multiple=|type=file
+DIFF /front/home/center/box/ask/row/attach/INPUT: aria-label=Attach pictures, PDFs or text files|multiple=|style=|type=file FOR aria-label=Attach pictures, PDFs or text files|multiple=|type=file
+DIFF /front/page/page-in/own/url: aria-label=Address, such as https://example.com/mcp|data-input=|data-key=url|placeholder=https://example.com/mcp|style=caret-color: transparent !important;|type=text|value= FOR aria-label=Address, such as https://example.com/mcp|data-input=|data-key=url|placeholder=https://example.com/mcp|type=text|value=
+DIFF /space/side/box/ask/row/drop/INPUT: aria-label=Attach pictures, PDFs or text files|multiple=|style=caret-color: transparent !important;|type=file FOR aria-label=Attach pictures, PDFs or text files|multiple=|type=file
+DIFF /space/side/box/ask/row/drop/INPUT: aria-label=Attach pictures, PDFs or text files|multiple=|style=|type=file FOR aria-label=Attach pictures, PDFs or text files|multiple=|type=file
+DIFF /space/side/box/ask/words/draft: aria-label=Your request|class=draft|data-input=|data-key=draft|placeholder=Ask for a change...|style= FOR aria-label=Your request|class=draft|data-input=|data-key=draft|placeholder=Ask for a change...
+checks 51
+checks 1
+checks 51
+checks 101
+checks 1
+checks 151
+checks 1
+checks 51
+checks 201
+checks 101
+checks 251
+checks 151
+checks 201
+checks 301
+checks 251
+checks 301
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 1
+checks 51
+checks 1
+checks 1
+checks 1
+checks 51
+checks 51
+checks 1
+checks 51
+checks 101

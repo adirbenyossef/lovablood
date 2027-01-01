@@ -1,0 +1,1 @@
+sun-compiled seed 21 {"steps":100,"kinds":{"unit":5,"open":14,"from":2,"pin":60,"compare":8,"rain":3,"sun":2,"find":1,"to":1,"cooler":2,"warmer":1,"region":1},"problem":null,"last":"pin-valletta","redrawn":0} 

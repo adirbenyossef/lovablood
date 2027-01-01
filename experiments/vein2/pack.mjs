@@ -25,7 +25,9 @@ const safe = text => text.replace(/</g, '\\u003c')
 export async function page({ wasm, names, answers, title = 'x', now }) {
   const p = await play(wasm, { answers, now }), live = LIVE.test(p.html) || p.left.some(c => c.op !== 'pages')
   // `load` asks the browser what it kept. Nothing was kept on a first visit, and then nobody has to wait for the answer.
-  const wants = p.left.filter(c => c.op !== 'pages'), kept = [...wants.filter(c => c.op === 'load').map(c => c.a), ...p.log.filter(a => a[0] === 'load').map(a => a[4])], soon = wants.some(c => c.op !== 'load')
+  const wants = p.left.filter(c => c.op !== 'pages'), kept = [...wants.filter(c => c.op === 'load').map(c => c.a), ...p.log.filter(a => a[0] === 'load').map(a => a[4])], 
+    // What comes after that answer may still need the browser at once, such as data to fetch.
+    after = wants.some(c => c.op === 'load') ? (await play(wasm, { answers: c => c.op === 'load' ? [200, ''] : null, now })).left : wants, soon = after.some(c => c.op !== 'pages' && c.op !== 'load')
   const attrs = (soon ? ' data-now' : '') + (kept.length ? ` data-kept='${safe(JSON.stringify(kept)).replace(/'/g, '&#39;')}'` : '')
   const log = p.log.length ? `<script type="application/json" id="vein-log">${safe(JSON.stringify({ build: names.build, now: p.now, log: p.log }))}</script>` : ''
   return `<!doctype html><html lang="en" data-title="${title}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="${names['style.css']}">${live ? `<script defer src="${names['boot.js']}"></script>` : ''}</head><body><div id="app"${live ? attrs : ''}>${p.html}</div>${live ? log : ''}<!--bench--></body></html>`
