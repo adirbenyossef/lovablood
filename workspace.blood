@@ -1,6 +1,6 @@
 Workspace {
     members: ["vein", "starter/heart", "studio", "studio/web", "cli"]
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
         Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }

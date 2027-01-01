@@ -250,7 +250,7 @@ priv fn silenced(s: State, rules: Rules, then: Vec<Shelf>, ahead: Vec<i64>, now:
         for r in s.rows(REMINDED) { told.insert(r.id.clone()) }
         for r in rows_in(then, j.table) {
             if told.contains("${st.mark}${r.id}") { continue }
-            if here.get_cloned(r.id) is .Some(old) { if old == r { continue } }
+            if here.get_view(r.id) is .Some(old) { if old == r { continue } }
             let time = time_in(r, j.field) ?? continue
             if time <= clock(now, ahead[i]) { out.push(remembered(st.mark, r.id, now)) }
         }
