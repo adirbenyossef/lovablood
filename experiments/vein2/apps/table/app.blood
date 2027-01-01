@@ -1,0 +1,76 @@
+/// A table with a delete button in each row: the shape of most apps that Lovablood builds. The bench presses the buttons above it.
+namespace app
+
+pub const TITLE: str = "Orders"
+
+pub fn data() -> vein.Data { vein.Data {} }
+
+@derive(Eq)
+pub enum Msg { Fill, Insert, Reverse, Swap, Cell, Clear, Drop(u64), Find(str) }
+
+@derive(Eq, Hash)
+pub struct Row { pub id: u64, pub customer: str, pub show: str, pub seat: u64, pub cents: u64, pub paid: bool }
+
+pub struct Model { pub rows: Vec<Row> = [], pub find: str = "", pub next: u64 = 0 }
+
+priv const FIRST: [str; 8] = ["Ada", "Grace", "Edsger", "Barbara", "Alan", "Radia", "Donald", "Frances"]
+priv const LAST: [str; 8] = ["Lovelace", "Hopper", "Dijkstra", "Liskov", "Turing", "Perlman", "Knuth", "Allen"]
+priv const SHOWS: [str; 4] = ["Evening tour", "Matinee", "Closing night", "Workshop"]
+
+pub fn row(i: u64) -> Row {
+    Row {
+        id: 10_000 + i, customer: "${FIRST[i % 8]} ${LAST[(i / 8 + i) % 8]}", show: SHOWS[i % 4].clone(),
+        seat: i % 240 + 1, cents: 1_800 + (i % 5) * 450, paid: i % 6 != 0,
+    }
+}
+
+pub fn start(mut _m: Model, mut _cmds: vein.Cmds<Msg>) {}
+
+pub fn shown(m: Model, r: Row) -> bool { m.find.len() == 0 || r.customer.contains(m.find) }
+
+pub fn draw(m: Model, mut v: vein.View<Msg>) {
+    v.el("main", "page", "page") { mut v =>
+        v.text("h1", "title", "", TITLE)
+        v.el("div", "bar", "bar") { mut v =>
+            v.button("fill", "", "Fill", .Fill)
+            v.button("insert", "", "Insert", .Insert)
+            v.button("reverse", "", "Reverse", .Reverse)
+            v.button("swap", "", "Swap", .Swap)
+            v.button("cell", "", "Cell", .Cell)
+            v.button("clear", "", "Clear", .Clear)
+            v.field("find", "", "text", "Find", m.find, { move s => .Find(s) })
+        }
+        v.text("p", "count", "", "${m.rows.len()} orders")
+        v.el("table", "orders", "orders") { mut v =>
+            v.el("tbody", "body", "") { mut v =>
+                for r in m.rows {
+                    if shown(m, r) {
+                        v.el("tr", "${r.id}", if r.paid { "" } else { "open" }) { mut v =>
+                            v.text("td", "id", "", "${r.id}")
+                            v.text("td", "customer", "", r.customer)
+                            v.text("td", "show", "", r.show)
+                            v.text("td", "seat", "", "${r.seat}")
+                            v.text("td", "cents", "", "${r.cents}")
+                            v.el("td", "act", "") { mut v => v.button("drop", "", "Delete", .Drop(r.id)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn on(mut m: Model, move msg: Msg, mut _cmds: vein.Cmds<Msg>) { change(mut m, move msg) }
+
+pub fn change(mut m: Model, move msg: Msg) {
+    match msg {
+        .Fill => { m.rows = []; for i in 0..10_000u64 { m.rows.push(row(i)) }; m.next = 10_000 }
+        .Insert => { m.rows.insert(0, row(m.next)) ?? (); m.next += 1 }
+        .Reverse => m.rows.reverse()
+        .Swap => { if m.rows.len() > 2 { let n = m.rows.len(); m.rows.swap(1, n - 2) } }
+        .Cell => { if m.rows.len() > 1 { let i = m.rows.len() / 2; m.rows[i].cents += 1 } }
+        .Clear => m.rows = []
+        .Drop(id) => m.rows.retain({ r => r.id != id })
+        .Find(s) => m.find = s
+    }
+}

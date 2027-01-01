@@ -1,0 +1,1 @@
+Package { name: "vein2_bw", src: ".", caps: [], ffi: Ffi { symbols: ["bw_call"] }, deps: [Dep { name: "web" }] }

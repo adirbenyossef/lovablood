@@ -1,0 +1,138 @@
+/// Connects `app` to a browser. Nothing here is specific to one app.
+namespace web
+
+pub struct Session {
+    model: app.Model
+    view: vein.View<app.Msg>
+    cmds: vein.Cmds<app.Msg>
+    page: vein.Drawing
+    steps: vein.Steps
+}
+
+pub fn Session.new() -> Session {
+    let steps = vein.Steps { words: std.bytes.Bytes.new(), text: std.bytes.Bytes.new() }
+    let s = Session { model: app.Model {}, view: vein.View.live<app.Msg>(), cmds: vein.Cmds.new<app.Msg>(), page: vein.Drawing {}, steps: move steps }
+    app.start(mut s.model, mut s.cmds)
+    app.draw(s.model, mut s.view)
+    s.page = vein.Drawing { html: std.mem.take(mut s.view.out), tape: std.mem.take(mut s.view.tape) }
+    s.page.adopt(mut s.steps)
+    s.view.out = std.mem.take(mut s.page.html)
+    s
+}
+
+pub fn Session.redraw(mut s: Session) {
+    let v = vein.View.live<app.Msg>()
+    app.draw(s.model, mut v)
+    let page = vein.Drawing { html: std.mem.take(mut v.out), tape: std.mem.take(mut v.tape) }
+    s.page.html = std.mem.take(mut s.view.out)
+    page.follow(s.page, mut s.steps)
+    v.out = std.mem.take(mut page.html)
+    s.page = move page
+    s.view = move v
+}
+
+/// Which click or field of the drawing the element with this number has. An element that is gone, or sends nothing, has none.
+priv fn Session.at(s: Session, kind: u32, id: u64) -> Option<u64> {
+    if id == 0 { return .None }
+    for i in 0..s.page.ids.len() { if s.page.ids[i].to_u64() == id {
+        let n = if kind == 0 { s.page.tape[i].msg } else { s.page.tape[i].field }
+        return if n == vein.NONE { .None } else { .Some(n.to_u64()) }
+    } }
+    .None
+}
+
+/// Handles one event: 0 is a click, 1 is new text in a field, both with their place in the drawing. 2 is the answer to a
+/// command, 3 is the address of the page that opened, 4 is a watched table that changed.
+pub fn Session.event(mut s: Session, kind: u32, ix: u64, status: u64, text: str) -> bool {
+    let msg: Option<app.Msg> = match kind {
+        0 => s.view.clicks.get_cloned(ix)
+        1 => {
+            let v = vein.View.hearing<app.Msg>(ix, text)
+            app.draw(s.model, mut v)
+            std.mem.replace(mut v.found, .None)
+        }
+        2 => s.cmds.answer(ix, status, text)
+        3 => { s.cmds.visit(text); s.cmds.moved.get_cloned(0) }
+        4 => {
+            let at = s.cmds.watched.get_cloned(ix) ?? return false
+            s.cmds.reply = vein.Reply { status, body: text.clone() }
+            .Some(at.1.clone())
+        }
+        _ => .None
+    }
+    let .Some(msg) = move msg else { return false }
+    app.on(mut s.model, move msg, mut s.cmds)
+    s.redraw()
+    true
+}
+
+priv fn word(mut out: [u8], at: u64, n: u64) { for i in 0..4u64 { out[at + i] = ((n >> (i * 8)) & 255).to_u8() } }
+
+/// One event and everything that follows from it, in one call: 16 bytes with a mark and three sizes, then the steps, their
+/// texts, and the commands as JSON. Kind 255 asks for what is there without an event. A short `out` keeps all of it.
+@export("vein_call")
+pub fn vein_call(h: u64, kind: u32, ix: u64, status: u64, text: [u8], mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return 0u32 }
+    defer { std.hot.box_put<Session>(h, move s) }
+    if kind < 2 { if s.at(kind, ix) is .Some(n) { let _ = s.event(kind, n, status, std.text.from_utf8_lossy(text)) } }
+    else if kind != 255 { let _ = s.event(kind, ix, status, std.text.from_utf8_lossy(text)) }
+    let cmds = if s.cmds.wire.len() > 0 { std.json.encode(s.cmds.wire) } else { "" }
+    let a = s.steps.words.len()
+    let b = s.steps.text.len()
+    let need = 16 + a + b + cmds.len()
+    if need > out.len() { return need.to_u32() }
+    word(mut out, 0, 0x324e_4956)
+    word(mut out, 4, a)
+    word(mut out, 8, b)
+    word(mut out, 12, cmds.len())
+    let _ = std.slice.copy_bytes(mut out[16..16 + a], s.steps.words.view_of())
+    let _ = std.slice.copy_bytes(mut out[16 + a..16 + a + b], s.steps.text.view_of())
+    let _ = std.slice.copy_bytes(mut out[16 + a + b..need], std.bytes.of_str(cmds))
+    s.steps.words.clear()
+    s.steps.text.clear()
+    s.cmds.wire.clear()
+    need.to_u32()
+}
+
+/// Fills `out` with as much of `text` as fits and returns the full length.
+priv fn copy_out(text: str, mut out: [u8]) -> u32 {
+    let b = std.bytes.of_str(text)
+    let n = std.num.min(b.len(), out.len())
+    for i in 0..n { out[i] = b[i] }
+    b.len().to_u32()
+}
+
+@export("vein_open")
+pub fn vein_open() -> u64 { std.hot.box_new<Session>(Session.new()) }
+
+@export("vein_event")
+pub fn vein_event(h: u64, kind: u32, ix: u64, status: u64, text: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return false }
+    defer { std.hot.box_put<Session>(h, move s) }
+    s.event(kind, ix, status, std.text.from_utf8_lossy(text))
+}
+
+@export("vein_html")
+pub fn vein_html(h: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return 0u32 }
+    defer { std.hot.box_put<Session>(h, move s) }
+    copy_out(s.view.out, mut out)
+}
+
+/// The commands asked for since the last call, as a JSON array. A short `out` keeps them queued.
+@export("vein_cmds")
+pub fn vein_cmds(h: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return 0u32 }
+    defer { std.hot.box_put<Session>(h, move s) }
+    let n = copy_out(std.json.encode(s.cmds.wire), mut out)
+    if n.to_u64() <= out.len() { s.cmds.wire.clear() }
+    n
+}
+
+/// What the page says about itself to search engines, as JSON.
+@export("vein_about")
+pub fn vein_about(h: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Session>(h) else { return 0u32 }
+    defer { std.hot.box_put<Session>(h, move s) }
+    copy_out("{\"title\":${std.json.encode(app.TITLE)},\"about\":${std.json.encode(s.view.about)},\"picture\":${std.json.encode(s.view.picture)}}", mut out)
+}

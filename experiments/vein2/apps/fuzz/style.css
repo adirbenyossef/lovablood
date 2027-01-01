@@ -1,0 +1,2 @@
+body { font: 14px/1.4 system-ui, sans-serif; margin: 16px } .bar { display: flex; gap: 8px } table { border-collapse: collapse; table-layout: fixed; width: 900px }
+td { border-bottom: 1px solid #ddd; padding: 2px 8px; overflow: hidden; white-space: nowrap } .open { background: #fee }

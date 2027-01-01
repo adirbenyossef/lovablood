@@ -1,0 +1,290 @@
+/// Finds what changed between two drawings of a page. A drawing is HTML text and a tape: one entry for each
+/// element, in the order of the page, that says where the element is in the text. So whether a part is unchanged is
+/// one comparison of bytes, and what is new is already written. The browser gets a list of small steps.
+namespace vein
+
+/// What an element holds: other elements, words, a text area's value, markup of our own, a piece of `trusted`, or nothing.
+@derive(Copy, Eq)
+pub enum Holds { Elements, Words, Value, Markup, Raw, Nothing }
+
+pub const NONE: u32 = 0xffff_ffffu32
+
+/// Where an element is: `start..body` is its opening tag, `body..stop` what it holds, and it is over at `end`. `next` is the
+/// entry after everything inside it. `msg` and `field` are the numbers of what it sends.
+@derive(Copy)
+pub struct Node {
+    pub key: u64
+    pub start: u32
+    pub body: u32 = 0
+    pub stop: u32 = 0
+    pub end: u32 = 0
+    pub next: u32 = 0
+    pub msg: u32 = 0xffff_ffffu32
+    pub field: u32 = 0xffff_ffffu32
+    pub holds: Holds = .Elements
+}
+
+pub fn key_of(tag: str, key: str) -> u64 { std.hash.xxh64(std.bytes.of_str(key), std.hash.xxh64(std.bytes.of_str(tag), 0)) }
+
+/// The steps for the browser: numbers in `words`, and every text one after another in `text`. A step only says how long its
+/// texts are, in the units that JavaScript counts in, so the browser decodes all of them at once.
+pub struct Steps { pub words: std.bytes.Bytes, pub text: std.bytes.Bytes, pub count: u32 = 0, pub next_id: u32 = 1 }
+
+pub const ADOPT: u32 = 1
+pub const INSERT: u32 = 2
+pub const REMOVE: u32 = 3
+pub const MOVE: u32 = 4
+pub const CLEAR: u32 = 5
+pub const TEXT: u32 = 6
+pub const ATTR: u32 = 7
+pub const UNATTR: u32 = 8
+pub const MORPH: u32 = 9
+
+priv fn Steps.op(mut s: Steps, op: u32, id: u32) { s.words.push_u32_le(op); s.words.push_u32_le(id); s.count += 1 }
+priv fn Steps.num(mut s: Steps, n: u32) { s.words.push_u32_le(n) }
+
+/// How many UTF-16 units `b` has.
+priv fn units(b: [u8]) -> u32 {
+    let tails: u32 = 0
+    let wide: u32 = 0
+    for i in 0..b.len() {
+        tails += if b[i] & 0xc0u8 == 0x80u8 { 1u32 } else { 0u32 }
+        wide += if b[i] >= 0xf0u8 { 1u32 } else { 0u32 }
+    }
+    b.len().to_u32() - tails + wide
+}
+
+priv fn Steps.say(mut s: Steps, b: [u8]) { s.words.push_u32_le(units(b)); s.text.push_bytes(b) }
+
+/// The same for text with HTML's five escapes, which become characters again. They are what `escape_into` writes.
+priv fn Steps.say_plain(mut s: Steps, b: [u8]) {
+    let out = std.bytes.Bytes.new()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != '&' { i += 1; continue }
+        let rest = b[i..b.len()]
+        let (c, n) = if rest.starts_with(std.bytes.of_str("&amp;")) { (38u8, 5u64) } else if rest.starts_with(std.bytes.of_str("&lt;")) { (60u8, 4u64) }
+            else if rest.starts_with(std.bytes.of_str("&gt;")) { (62u8, 4u64) } else if rest.starts_with(std.bytes.of_str("&quot;")) { (34u8, 6u64) } else { (39u8, 5u64) }
+        out.push_bytes(b[from..i])
+        out.push_byte(c)
+        i += n
+        from = i
+    }
+    if from == 0 { s.say(b); return }
+    out.push_bytes(b[from..b.len()])
+    s.say(out.view_of())
+}
+
+/// One drawing: its text, its tape, and the number that each entry has in the browser.
+pub struct Drawing { pub html: str = "", pub tape: Vec<Node> = [], pub ids: Vec<u32> = [] }
+
+priv fn part(html: [u8], a: u32, b: u32) -> [u8] from { html } { html[a.to_u64()..b.to_u64()] }
+
+/// Numbers everything from `a` to `b`, and says how many that are. What is `trusted` has no number.
+priv fn number(tape: Vec<Node>, a: u64, b: u64, mut ids: Vec<u32>, mut s: Steps) -> u32 {
+    let n: u32 = 0
+    for i in a..b { if tape[i].holds != .Raw { ids[i] = s.next_id; s.next_id += 1; n += 1 } }
+    n
+}
+
+/// The first drawing. The page already shows it, or gets it as a whole.
+pub fn Drawing.adopt(mut p: Drawing, mut s: Steps) {
+    p.ids = Vec.filled<u32>(p.tape.len(), 0)
+    s.next_id = 1
+    let n = number(p.tape, 0, p.tape.len(), mut p.ids, mut s)
+    s.op(ADOPT, n)
+}
+
+/// The steps from `old` to `new`, which gets its numbers.
+pub fn Drawing.follow(mut new: Drawing, old: Drawing, mut s: Steps) {
+    let ids = Vec.filled<u32>(new.tape.len(), 0)
+    let past = std.bytes.of_str(old.html)
+    let now = std.bytes.of_str(new.html)
+    kids(old, past, 0, old.tape.len(), now, new.tape, 0, new.tape.len(), 0, 0, new.html.len().to_u32(), mut ids, mut s)
+    new.ids = move ids
+}
+
+priv fn same(old: Drawing, past: [u8], i: u64, html: [u8], tape: Vec<Node>, j: u64) -> bool {
+    let a = old.tape[i]
+    let b = tape[j]
+    a.end - a.start == b.end - b.start && part(past, a.start, a.end) == part(html, b.start, b.end)
+}
+
+/// One element that was there and still is.
+priv fn element(old: Drawing, past: [u8], i: u64, html: [u8], tape: Vec<Node>, j: u64, mut ids: Vec<u32>, mut s: Steps) {
+    let a = old.tape[i]
+    let b = tape[j]
+    if same(old, past, i, html, tape, j) {
+        for k in 0..b.next.to_u64() - j { ids[j + k] = old.ids[i + k] }
+        return
+    }
+    let id = old.ids[i]
+    ids[j] = id
+    let was = part(past, a.start, a.body)
+    let now = part(html, b.start, b.body)
+    if was != now { attrs(was, now, id, mut s) }
+    match b.holds {
+        .Elements => kids(old, past, i + 1, a.next.to_u64(), html, tape, j + 1, b.next.to_u64(), id, b.body, b.stop, mut ids, mut s)
+        .Words | .Value => {
+            let text = part(html, b.body, b.stop)
+            if part(past, a.body, a.stop) != text {
+                s.op(TEXT, id)
+                // The line break that `area` puts before a value isn't part of it.
+                s.say_plain(if b.holds == .Value { text[1..text.len()] } else { text })
+            }
+        }
+        .Markup => {
+            let inner = part(html, b.body, b.stop)
+            if part(past, a.body, a.stop) != inner { s.op(MORPH, id); s.num(0); s.num(s.next_id); s.say(inner) }
+        }
+        .Raw | .Nothing => ()
+    }
+}
+
+/// Reads one attribute of an opening tag that this file's own `attr` wrote, from `at`: where its name ends, where its
+/// value is, and where the next one begins. Without a value, such as `disabled`, the value is empty.
+priv fn attr_at(t: [u8], at: u64) -> (u64, u64, u64, u64) {
+    let n = at
+    while n < t.len() && t[n] != '=' && t[n] != ' ' && t[n] != '>' { n += 1 }
+    if n >= t.len() || t[n] != '=' { return (n, n, n, n + 1) }
+    let e = n + 2
+    while e < t.len() && t[e] != '"' { e += 1 }
+    (n, n + 2, e, e + 2)
+}
+
+priv fn attrs(was: [u8], now: [u8], id: u32, mut s: Steps) {
+    // `<tag ` comes first, and both are the same tag.
+    let first: u64 = 0
+    while was[first] != ' ' { first += 1 }
+    first += 1
+    let j = first
+    while j < now.len() {
+        let b = attr_at(now, j)
+        let i = first
+        let known = false
+        while i < was.len() {
+            let a = attr_at(was, i)
+            if was[i..a.0] == now[j..b.0] { known = was[a.1..a.2] == now[b.1..b.2]; break }
+            i = a.3
+        }
+        // Of an attribute that is written twice, the browser takes the first.
+        let q = first
+        while !known && q < j { let c = attr_at(now, q); if now[q..c.0] == now[j..b.0] { known = true }; q = c.3 }
+        if !known { s.op(ATTR, id); s.say(now[j..b.0]); s.say_plain(now[b.1..b.2]) }
+        j = b.3
+    }
+    let i = first
+    while i < was.len() {
+        let a = attr_at(was, i)
+        let j2 = first
+        let stays = false
+        while j2 < now.len() {
+            let b = attr_at(now, j2)
+            if was[i..a.0] == now[j2..b.0] { stays = true; break }
+            j2 = b.3
+        }
+        if !stays { s.op(UNATTR, id); s.say(was[i..a.0]) }
+        i = a.3
+    }
+}
+
+/// The entries directly inside `a..b`, and whether a piece of `trusted` is among them.
+priv fn listed(tape: Vec<Node>, a: u64, b: u64) -> (Vec<u32>, bool) {
+    let out: Vec<u32> = []
+    let raw = false
+    let i = a
+    while i < b { out.push(i.to_u32()); raw = raw || tape[i].holds == .Raw; i = tape[i].next.to_u64() }
+    (out, raw)
+}
+
+priv fn insert(html: [u8], tape: Vec<Node>, a: u64, b: u64, from: u32, to: u32, parent: u32, before: u32, mut ids: Vec<u32>, mut s: Steps) {
+    let base = s.next_id
+    let n = number(tape, a, b, mut ids, mut s)
+    s.op(INSERT, parent); s.num(before); s.num(n); s.num(base); s.say(part(html, from, to))
+}
+
+priv fn kids(old: Drawing, past: [u8], oa: u64, ob: u64, html: [u8], tape: Vec<Node>, na: u64, nb: u64, parent: u32, body: u32, stop: u32, mut ids: Vec<u32>, mut s: Steps) {
+    let (was, raw_was) = listed(old.tape, oa, ob)
+    let (now, raw_now) = listed(tape, na, nb)
+    if raw_was || raw_now {
+        // Beside `trusted` nothing can be put in its place by number, so a change of what is there goes as a whole.
+        let fits = was.len() == now.len()
+        for k in 0..std.num.min(was.len(), now.len()) {
+            let i = was[k].to_u64()
+            let j = now[k].to_u64()
+            if old.tape[i].key != tape[j].key || old.tape[i].holds == .Raw && !same(old, past, i, html, tape, j) { fits = false }
+        }
+        if !fits {
+            let base = s.next_id
+            let n = number(tape, na, nb, mut ids, mut s)
+            s.op(MORPH, parent); s.num(n); s.num(base); s.say(part(html, body, stop))
+            return
+        }
+        for k in 0..now.len() { if tape[now[k].to_u64()].holds != .Raw { element(old, past, was[k].to_u64(), html, tape, now[k].to_u64(), mut ids, mut s) } }
+        return
+    }
+    // The same beginning and the same end.
+    let low: u64 = 0
+    let old_end = was.len()
+    let new_end = now.len()
+    while low < old_end && low < new_end && old.tape[was[low].to_u64()].key == tape[now[low].to_u64()].key { low += 1 }
+    while old_end > low && new_end > low && old.tape[was[old_end - 1].to_u64()].key == tape[now[new_end - 1].to_u64()].key { old_end -= 1; new_end -= 1 }
+    // Which old one each new one in the middle was, and the other way around.
+    let source = Vec.filled<u32>(new_end - low, NONE)
+    let kept: u64 = 0
+    if low < old_end && low < new_end {
+        let place: Map<u64, u32> = Map.new()
+        for i in low..old_end { place.insert(old.tape[was[i].to_u64()].key, i.to_u32()) }
+        for j in low..new_end { if place.remove(tape[now[j].to_u64()].key) is .Some(i) { source[j - low] = i; kept += 1 } }
+    }
+    if kept == 0 && low == 0 && old_end == was.len() && was.len() > 0 && old_end > 0 && new_end == now.len() { s.op(CLEAR, parent) }
+    else if kept < old_end - low {
+        let used = Vec.filled<bool>(old_end - low, false)
+        for x in source { if x != NONE { used[x.to_u64() - low] = true } }
+        for i in low..old_end { if !used[i - low] { s.op(REMOVE, old.ids[was[i].to_u64()]) } }
+    }
+    for k in 0..low { element(old, past, was[k].to_u64(), html, tape, now[k].to_u64(), mut ids, mut s) }
+    let shift = was.len() - old_end
+    for k in 0..shift { element(old, past, was[old_end + k].to_u64(), html, tape, now[new_end + k].to_u64(), mut ids, mut s) }
+    for k in 0..source.len() { if source[k] != NONE { element(old, past, was[source[k].to_u64()].to_u64(), html, tape, now[low + k].to_u64(), mut ids, mut s) } }
+    // From the end to the beginning, so that what comes after is always in its place.
+    let still = in_order(source)
+    let j = new_end
+    while j > low {
+        let before = if j < now.len() { ids[now[j].to_u64()] } else { 0u32 }
+        let k = j - 1 - low
+        if source[k] != NONE {
+            if !still[k] { s.op(MOVE, ids[now[j - 1].to_u64()]); s.num(parent); s.num(before) }
+            j -= 1
+            continue
+        }
+        // New ones beside each other go together.
+        let first = j - 1
+        while first > low && source[first - 1 - low] == NONE { first -= 1 }
+        let a = now[first].to_u64()
+        let z = now[j - 1].to_u64()
+        insert(html, tape, a, tape[z].next.to_u64(), tape[a].start, tape[z].end, parent, before, mut ids, mut s)
+        j = first
+    }
+}
+
+/// The longest run of old places that only goes up. Those elements stay where they are, and the others move.
+priv fn in_order(source: Vec<u32>) -> Vec<bool> {
+    let keep = Vec.filled<bool>(source.len(), false)
+    let tails: Vec<u32> = []
+    let before = Vec.filled<u32>(source.len(), NONE)
+    for i in 0..source.len() {
+        let x = source[i]
+        if x == NONE { continue }
+        let lo: u64 = 0
+        let hi = tails.len()
+        while lo < hi { let mid = (lo + hi) / 2; if source[tails[mid].to_u64()] < x { lo = mid + 1 } else { hi = mid } }
+        if lo > 0 { before[i] = tails[lo - 1] }
+        if lo == tails.len() { tails.push(i.to_u32()) } else { tails[lo] = i.to_u32() }
+    }
+    if tails.len() == 0 { return keep }
+    let at = tails[tails.len() - 1]
+    while at != NONE { keep[at.to_u64()] = true; at = before[at.to_u64()] }
+    keep
+}

@@ -1,0 +1,480 @@
+/// Vein turns a model into real HTML. `draw` writes elements into a `View`; each interactive
+/// element keeps the message it sends, and the host reports events by index.
+///
+/// Every element has a `key`. It is unique among its siblings and it is how Lovablood finds the
+/// line of code behind an element that someone clicks in the preview.
+namespace vein
+
+/// What `draw` writes into.
+pub struct View<Msg> {
+    pub out: str
+    pub clicks: Vec<Msg>
+    /// How many fields and frames were drawn.
+    pub inputs: u64
+    /// While looking for the message of one input: its index and its new text.
+    priv want: u64
+    priv text: str
+    pub found: Option<Msg>
+    /// What `aria` said about the next element.
+    priv says: Vec<(str, str)>
+    /// What `feel` said about it.
+    priv feels: str
+    /// What `tip` said about it.
+    priv hint: str
+    /// Whether `disabled` switched the next element off.
+    priv off: bool
+    /// One entry for each element, in the order of the page: see tape.blood. Only kept while `live`.
+    pub tape: Vec<Node>
+    priv path: Vec<u32>
+    /// A page in a browser: no message numbers in the HTML, because an element's own number says which message it sends.
+    pub live: bool
+    /// Only looks for a message and writes nothing.
+    priv quiet: bool
+    /// What search engines and shared links say about the page: see `describe`.
+    pub about: str
+    pub picture: str
+}
+
+pub fn View.new<Msg>() -> View<Msg> {
+    View<Msg> { out: "", clicks: [], inputs: 0, want: std.u64.MAX, text: "", found: .None, says: [], feels: "", hint: "", off: false, tape: [], path: [], live: false, quiet: false, about: "", picture: "" }
+}
+
+/// A view for a page that stays open in a browser.
+pub fn View.live<Msg>() -> View<Msg> {
+    let v = View.new<Msg>()
+    v.live = true
+    v
+}
+
+/// A view that asks input `index` which message `text` makes. Drawing again finds it, so a field's
+/// function can use anything `draw` can see and never has to be stored.
+pub fn View.asking<Msg>(index: u64, text: str) -> View<Msg> {
+    View<Msg> { out: "", clicks: [], inputs: 0, want: index, text: text.clone(), found: .None, says: [], feels: "", hint: "", off: false, tape: [], path: [], live: false, quiet: false, about: "", picture: "" }
+}
+
+/// The same, without writing anything.
+pub fn View.hearing<Msg>(index: u64, text: str) -> View<Msg> {
+    let v = View.asking<Msg>(index, text)
+    v.quiet = true
+    v
+}
+
+/// Appends `s` with the five HTML-significant characters escaped, for text and quoted attributes.
+pub fn escape_into(mut out: str, s: str) {
+    let from: u64 = 0
+    let bytes = std.bytes.of_str(s)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let rep = if b == '&' { "&amp;" } else if b == '<' { "&lt;" } else if b == '>' { "&gt;" } else if b == '"' { "&quot;" } else if b == '\'' { "&#39;" } else { "" }
+        if rep.len() > 0 {
+            out.push(s[from..i])
+            out.push(rep)
+            from = i + 1
+        }
+    }
+    out.push(s[from..s.len()])
+}
+
+/// Whether `url` is safe to put in `href` or `src`: relative, or http, https, mailto or tel.
+pub fn safe_url(url: str) -> bool {
+    let bytes = std.bytes.of_str(url)
+    for i in 0..bytes.len() {
+        if bytes[i] <= 32 || bytes[i] == '\\' { return false }
+    }
+    let colon = url.find(":") ?? return true
+    let slash = url.find("/") ?? colon
+    if slash < colon { return true }
+    url.starts_with("http:") || url.starts_with("https:") || url.starts_with("mailto:") || url.starts_with("tel:")
+}
+
+priv fn View.open<Msg>(mut v: View<Msg>, tag: str, key: str, class: str) {
+    if v.quiet { v.says.clear(); v.feels = ""; v.hint = ""; v.off = false; return }
+    if v.live {
+        v.path.push(v.tape.len().to_u32())
+        v.tape.push(Node { key: key_of(tag, key), start: v.out.len().to_u32() })
+    }
+    v.out.push("<")
+    v.out.push(tag)
+    v.attr("data-key", key)
+    if class.len() > 0 { v.attr("class", class) }
+    for s in std.mem.replace(mut v.says, []) { v.attr("aria-${s.0}", s.1) }
+    let feel = std.mem.replace(mut v.feels, "")
+    if feel.len() > 0 { v.attr("data-feel", feel) }
+    let hint = std.mem.replace(mut v.hint, "")
+    if hint.len() > 0 { v.attr("data-tip", hint); v.attr("aria-description", hint) }
+    // Without a type, the browser takes a button for the one that sends the form around it.
+    if tag == "button" { v.attr("type", "button") }
+    let off = std.mem.replace(mut v.off, false)
+    if off && (tag == "button" || tag == "input" || tag == "textarea" || tag == "select" || tag == "fieldset") { v.out.push(" disabled") }
+}
+
+priv fn View.attr<Msg>(mut v: View<Msg>, name: str, value: str) {
+    if v.quiet { return }
+    v.out.push(" ")
+    v.out.push(name)
+    v.out.push("=\"")
+    escape_into(mut v.out, value)
+    v.out.push("\"")
+}
+
+priv fn View.close<Msg>(mut v: View<Msg>, tag: str) {
+    if v.quiet { return }
+    if v.live {
+        let at = v.path[v.path.len() - 1].to_u64()
+        v.tape[at].stop = v.out.len().to_u32()
+    }
+    v.out.push("</")
+    v.out.push(tag)
+    v.out.push(">")
+    v.done()
+}
+
+/// The element is written: its place in the tape knows where it ends.
+priv fn View.done<Msg>(mut v: View<Msg>) {
+    if !v.live { return }
+    let at = (v.path.pop() ?? return).to_u64()
+    v.tape[at].end = v.out.len().to_u32()
+    v.tape[at].next = v.tape.len().to_u32()
+}
+
+/// Ends the opening tag. `holds` says what comes inside.
+priv fn View.begun<Msg>(mut v: View<Msg>, holds: Holds) {
+    if v.quiet { return }
+    v.out.push(">")
+    if v.live {
+        let at = v.path[v.path.len() - 1].to_u64()
+        v.tape[at].body = v.out.len().to_u32()
+        v.tape[at].stop = v.out.len().to_u32()
+        v.tape[at].holds = holds
+    }
+}
+
+priv fn View.words<Msg>(mut v: View<Msg>, s: str) { if !v.quiet { escape_into(mut v.out, s) } }
+priv fn View.put<Msg>(mut v: View<Msg>, s: str) { if !v.quiet { v.out.push(s) } }
+
+/// The number of the message that the element being written sends, for the HTML or for the tape.
+priv fn View.sends<Msg>(mut v: View<Msg>, name: str, n: u64) {
+    if v.quiet { return }
+    if v.live {
+        let at = v.path[v.path.len() - 1].to_u64()
+        v.tape[at].msg = n.to_u32()
+        v.attr(name, "")
+    } else { v.attr(name, "$n") }
+}
+
+priv fn View.click_attr<Msg>(mut v: View<Msg>, move msg: Msg) {
+    let n = v.clicks.len()
+    v.clicks.push(move msg)
+    v.sends("data-click", n)
+}
+
+priv fn View.input_attr<Msg>(mut v: View<Msg>, send: (move str) -> Msg) {
+    let n = v.inputs
+    v.inputs += 1
+    if n == v.want { v.found = .Some(send(v.text.clone())) }
+    if v.live {
+        let at = v.path[v.path.len() - 1].to_u64()
+        v.tape[at].field = n.to_u32()
+        v.attr("data-input", "")
+    } else { v.attr("data-input", "$n") }
+}
+
+/// Says in one or two sentences what this page is, for search results and shared links.
+pub fn View.describe<Msg>(mut v: View<Msg>, about: str) { v.about = about.clone() }
+
+/// The picture that a shared link to this page shows.
+pub fn View.share_picture<Msg>(mut v: View<Msg>, url: str) { v.picture = if safe_url(url) { url.clone() } else { "" } }
+
+/// Tells assistive technology more about the next element, in an attribute whose name begins with `aria-`:
+/// `v.aria("expanded", "true")` before the button that opened something, `v.aria("label", "Main")` before
+/// a `nav`. Use it where the words on the screen don't say it.
+pub fn View.aria<Msg>(mut v: View<Msg>, name: str, value: str) { v.says.push((name.clone(), value.clone())) }
+
+/// How the next element answers a pointer, which CSS can't know. The host sets variables on it and the app's
+/// style moves it. `"lean"`: `--x` and `--y` go from -1 to 1 while a mouse is on it or close by. `"drag"`: it can be
+/// dragged inside its container, with its way in `--x` and `--y` and its swing in `--tilt`. Both only decorate:
+/// `lean` and the swing are off for people who asked for less motion, and no message is sent.
+pub fn View.feel<Msg>(mut v: View<Msg>, how: str) { v.feels = how.clone() }
+
+/// Explains the next element in a few words, in the bubble that `tips` draws: `v.tip("Put the app online")` before a
+/// button. Screen readers say it after the name. A button that only shows an icon needs none: its name is used.
+pub fn View.tip<Msg>(mut v: View<Msg>, text: str) { v.hint = text.clone() }
+
+/// Switches the next element off while `on` is true: `v.disabled(m.saving)` before a button or a field. It
+/// then sends nothing, with the mouse or the keyboard, and gets its place back when it is on again. Before
+/// a `form`, Enter in it sends nothing, and its fields and buttons stay on. Before a `v.el("fieldset", ...)`,
+/// every button and field in it is off. It does nothing to a link: leave the link out. Style `:disabled`.
+pub fn View.disabled<Msg>(mut v: View<Msg>, on: bool) { v.off = on }
+
+/// The spoken name of an element, unless `aria` just gave it another one.
+priv fn View.label<Msg>(mut v: View<Msg>, named: bool, label: str) { if !named { v.attr("aria-label", label) } }
+
+/// Whether `aria` gave the next element a name.
+priv fn View.named<Msg>(v: View<Msg>) -> bool { v.says.any({ s => s.0 == "label" }) }
+
+/// A container: `v.el("section", "hero", "hero wide") { mut v => ... }`.
+pub fn View.el<Msg>(mut v: View<Msg>, tag: str, key: str, class: str, body: (mut View<Msg>) -> ()) {
+    v.open(tag, key, class)
+    v.begun(.Elements)
+    body(mut v)
+    v.close(tag)
+}
+
+/// A container that sends `msg` when clicked, reachable by keyboard.
+pub fn View.press<Msg>(mut v: View<Msg>, key: str, class: str, label: str, move msg: Msg, body: (mut View<Msg>) -> ()) {
+    let named = v.named()
+    v.open("button", key, class)
+    if label.len() > 0 { v.label(named, label) }
+    v.click_attr(move msg)
+    v.begun(.Elements)
+    body(mut v)
+    v.close("button")
+}
+
+/// An element holding only text: `v.text("h1", "title", "big", "Hello")`.
+pub fn View.text<Msg>(mut v: View<Msg>, tag: str, key: str, class: str, s: str) {
+    v.open(tag, key, class)
+    v.begun(.Words)
+    v.words(s)
+    v.close(tag)
+}
+
+/// A button that sends `msg`.
+pub fn View.button<Msg>(mut v: View<Msg>, key: str, class: str, label: str, move msg: Msg) {
+    v.open("button", key, class)
+    v.click_attr(move msg)
+    v.begun(.Words)
+    v.words(label)
+    v.close("button")
+}
+
+/// A button that sends `msg` only after it was held down for 0.9 seconds, for what can't be undone. Letting go
+/// earlier does nothing. Enter and Space can be held too, and a screen reader's press has to come twice. While
+/// it is held it has the attribute `data-holding`, so that the style can fill it.
+pub fn View.hold<Msg>(mut v: View<Msg>, key: str, class: str, label: str, move msg: Msg) {
+    v.open("button", key, class)
+    v.attr("aria-description", "Hold it down to confirm. With a screen reader, press it twice.")
+    let n = v.clicks.len()
+    v.clicks.push(move msg)
+    v.sends("data-hold", n)
+    v.begun(.Markup)
+    v.put("<span>")
+    v.words(label)
+    v.put("</span>")
+    v.close("button")
+}
+
+/// A button that shows an on or off state to assistive technology too.
+pub fn View.toggle<Msg>(mut v: View<Msg>, key: str, class: str, label: str, on: bool, move msg: Msg) {
+    v.open("button", key, if on { "$class on" } else { class.clone() })
+    v.attr("aria-pressed", if on { "true" } else { "false" })
+    v.click_attr(move msg)
+    v.begun(.Words)
+    v.words(label)
+    v.close("button")
+}
+
+/// A link. An address such as `/recipes` opens a page of the app; another site opens in a new tab.
+pub fn View.link<Msg>(mut v: View<Msg>, key: str, class: str, href: str, label: str) {
+    v.open("a", key, class)
+    v.attr("href", if safe_url(href) { href.clone() } else { "#" })
+    // Another site opens beside the app, so nobody loses what they were doing.
+    if href.starts_with("http") { v.attr("target", "_blank"); v.attr("rel", "noopener noreferrer") }
+    v.begun(.Words)
+    v.words(label)
+    v.close("a")
+}
+
+/// A picture. `alt` says what it shows, for people who can't see it; `""` when it only decorates.
+pub fn View.image<Msg>(mut v: View<Msg>, key: str, class: str, src: str, alt: str) {
+    v.open("img", key, class)
+    v.attr("src", if safe_url(src) { src.clone() } else { "" })
+    v.attr("alt", alt)
+    v.begun(.Nothing)
+    v.done()
+}
+
+/// A one-line field. `send` makes a message from the new text.
+/// `kind` is an HTML input type such as `text`, `number`, `email`, `date` or `password`.
+pub fn View.field<Msg>(mut v: View<Msg>, key: str, class: str, kind: str, label: str, value: str, send: (move str) -> Msg) {
+    let named = v.named()
+    v.open("input", key, class)
+    v.attr("type", kind)
+    v.label(named, label)
+    v.attr("placeholder", label)
+    v.attr("value", value)
+    v.input_attr(send)
+    v.begun(.Nothing)
+    v.done()
+}
+
+/// A field for several lines of text.
+pub fn View.area<Msg>(mut v: View<Msg>, key: str, class: str, label: str, value: str, send: (move str) -> Msg) {
+    let named = v.named()
+    v.open("textarea", key, class)
+    v.label(named, label)
+    v.attr("placeholder", label)
+    v.input_attr(send)
+    // HTML drops one newline right after the tag, so a value that starts with one needs another.
+    v.begun(.Value)
+    v.put("\n")
+    v.words(value)
+    v.close("textarea")
+}
+
+/// A menu of `(value, label)` pairs.
+pub fn View.select<Msg>(mut v: View<Msg>, key: str, class: str, label: str, value: str, options: Vec<(str, str)>, send: (move str) -> Msg) {
+    let named = v.named()
+    v.open("select", key, class)
+    v.label(named, label)
+    v.input_attr(send)
+    v.begun(.Markup)
+    for o in options {
+        if v.quiet { break }
+        v.out.push("<option")
+        v.attr("value", o.0)
+        if o.0 == value { v.out.push(" selected") }
+        v.out.push(">")
+        escape_into(mut v.out, o.1)
+        v.out.push("</option>")
+    }
+    v.close("select")
+}
+
+/// Lets people choose files, or paste or drop them into the form around it. The host sends each file
+/// to `url` as a POST with `?name=`, and `send` gets an `Upload` as JSON when it starts and when it ends.
+/// `accept` is an HTML list of kinds such as `image/*`; empty means any file. `label` is shown; a class can hide its `span`.
+pub fn View.files<Msg>(mut v: View<Msg>, key: str, class: str, label: str, url: str, accept: str, send: (move str) -> Msg) {
+    let off = v.off
+    v.open("label", key, class)
+    v.attr("data-files", if safe_url(url) { url.clone() } else { "" })
+    v.attr("title", label)
+    v.input_attr(send)
+    v.begun(.Markup)
+    v.put("<span aria-hidden=\"true\">")
+    v.words(label)
+    v.put("</span><input type=\"file\" multiple")
+    v.attr("aria-label", label)
+    if accept.len() > 0 { v.attr("accept", accept) }
+    if off { v.put(" disabled") }
+    v.put(">")
+    v.close("label")
+}
+
+/// A button that turns speech into text with the browser's own recognition, which may use an online
+/// service. `send` gets a `Speech` as JSON. Browsers that can't do it get `no-voice` on the page's root.
+pub fn View.voice<Msg>(mut v: View<Msg>, key: str, class: str, label: str, send: (move str) -> Msg) {
+    let named = v.named()
+    v.open("button", key, class)
+    v.label(named, label)
+    v.attr("title", label)
+    v.put(" data-voice")
+    v.input_attr(send)
+    v.begun(.Nothing)
+    v.close("button")
+}
+
+/// Groups fields so that Enter sends `msg`. In a text area, Enter sends and Shift+Enter adds a line.
+pub fn View.form<Msg>(mut v: View<Msg>, key: str, class: str, move msg: Msg, body: (mut View<Msg>) -> ()) {
+    let off = v.off
+    v.open("form", key, class)
+    let n = v.clicks.len()
+    // The message keeps its number, also when the form is off and the host never hears of it.
+    v.clicks.push(move msg)
+    if !off { v.sends("data-submit", n) }
+    v.begun(.Elements)
+    body(mut v)
+    v.close("form")
+}
+
+/// A window over the page, such as a question before something is deleted. Draw it while it is open. It
+/// takes the keyboard's focus and keeps it, Escape sends `close`, and the focus goes back afterwards.
+/// `title` is its spoken name: show it too. Style `class`, and a container around it that covers the page.
+pub fn View.dialog<Msg>(mut v: View<Msg>, key: str, class: str, title: str, move close: Msg, body: (mut View<Msg>) -> ()) {
+    v.over("dialog", key, class, title, move close, body)
+}
+
+/// A small menu beside the button that opened it, with the same keys as `dialog`. Put
+/// `v.aria("expanded", "true")` or `"false"` before that button.
+pub fn View.popup<Msg>(mut v: View<Msg>, key: str, class: str, label: str, move close: Msg, body: (mut View<Msg>) -> ()) {
+    v.over("group", key, class, label, move close, body)
+}
+
+priv fn View.over<Msg>(mut v: View<Msg>, role: str, key: str, class: str, label: str, move close: Msg, body: (mut View<Msg>) -> ()) {
+    v.open("div", key, class)
+    v.attr("role", role)
+    if role == "dialog" { v.attr("aria-modal", "true") }
+    v.attr("aria-label", label)
+    v.attr("tabindex", "-1")
+    let n = v.clicks.len()
+    v.clicks.push(move close)
+    v.sends("data-close", n)
+    v.begun(.Elements)
+    body(mut v)
+    v.close("div")
+}
+
+/// A line to drag, which sizes the element drawn just before it. The host sets `--divide-KEY` on the page to a
+/// size such as `412px`, and the style of both says what that means and how far it goes: `grid-template-columns:
+/// clamp(240px, var(--divide-list, 30%), 70%) 1fr`. The arrow keys, Home and End move it too. `send` gets the
+/// new width in pixels once it is let go, and `0` after a double click, which brings back the style's own size.
+/// Give that as `size` the next time. It has `data-dragging` while it is dragged and `data-gliding` while the keys
+/// or a double click move it, for a transition, and `--divide-KEY-rest` is the width of what comes after it.
+pub fn View.divider<Msg>(mut v: View<Msg>, key: str, class: str, label: str, size: u64, send: (move str) -> Msg) {
+    let named = v.named()
+    v.open("div", key, class)
+    v.label(named, label)
+    v.attr("role", "separator")
+    v.attr("aria-orientation", "vertical")
+    v.attr("tabindex", "0")
+    v.attr("data-divide", "$size")
+    v.input_attr(send)
+    v.begun(.Nothing)
+    v.close("div")
+}
+
+/// The bubble that names what someone points at or reaches with Tab: every button and link that shows no words, and
+/// whatever has a `tip`. Draw it once, last on the page. The first one waits a moment and the next ones come at once.
+/// The host fills and places it, and its style has `position: fixed`. It is there while it has `data-shown`, and has
+/// `data-gliding` on its way from one to the next. `--tip-side: right` on an element, or `top`, asks for another side.
+pub fn View.tips<Msg>(mut v: View<Msg>, key: str, class: str) {
+    v.open("div", key, class)
+    v.put(" data-tips aria-hidden=\"true\"")
+    v.begun(.Nothing)
+    v.close("div")
+}
+
+/// Words that screen readers say when they change, such as "Saved". Draw it always, also with an empty
+/// text, because what appears together with its words often stays unsaid.
+pub fn View.status<Msg>(mut v: View<Msg>, key: str, class: str, s: str) {
+    v.open("div", key, class)
+    // What the role `status` means, without the role: a screen reader would stop at an empty one and say "status bar".
+    v.attr("aria-live", "polite")
+    v.attr("aria-atomic", "true")
+    v.begun(.Words)
+    v.words(s)
+    v.close("div")
+}
+
+/// A sandboxed frame without access to this page. Text it posts arrives through `send`.
+pub fn View.frame<Msg>(mut v: View<Msg>, key: str, class: str, src: str, title: str, send: (move str) -> Msg) {
+    v.open("iframe", key, class)
+    v.attr("src", if safe_url(src) { src.clone() } else { "about:blank" })
+    v.attr("title", title)
+    v.attr("sandbox", "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox")
+    v.input_attr(send)
+    v.begun(.Nothing)
+    v.close("iframe")
+}
+
+/// Writes `markup` as it is. Only for constants in your own code, such as an inline SVG.
+pub fn View.trusted<Msg>(mut v: View<Msg>, markup: str) {
+    if v.quiet { return }
+    if v.live {
+        let at = v.out.len().to_u32()
+        let size = markup.len().to_u32()
+        // It has no number, so what is around it is compared as a whole when it changes.
+        v.tape.push(Node { key: 1, start: at, body: at, stop: at + size, end: at + size, next: v.tape.len().to_u32() + 1, holds: .Raw })
+    }
+    v.out.push(markup)
+}
