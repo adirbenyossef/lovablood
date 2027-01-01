@@ -1,0 +1,93 @@
+/// `veinc OUT FILE...` reads the files of an app's `app/` folder, and writes them to OUT with the dependencies written in.
+namespace veinc
+
+fn local_struct(t: Tool, name: str) -> Option<u64> {
+    for i in 0..t.t.items.len() { if t.t.items[i].name == name && t.t.items[i].kind is .Struct { return .Some(i) } }
+    .None
+}
+
+fn fields(t: Tool, at: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if t.t.items[at].kind is .Struct { fields: fs } { for f in fs { out.push((f.name.clone(), t.typed(f.ty))) } }
+    out
+}
+
+/// Gives each part of the model its bits. Structs are only opened while there is room.
+fn lay_out(mut t: Tool, model: u64) {
+    let all = fields(t, model)
+    let left = all.len()
+    for f in all {
+        left -= 1
+        let room = if t.bits + left < PARAMS { PARAMS - t.bits - left } else { 0 }
+        let inner = if f.1.starts_with("Vec<") { local_struct(t, f.1[4..f.1.len() - 1]) } else { local_struct(t, f.1) }
+        let subs: Vec<str> = []
+        if inner is .Some(i) { for s in fields(t, i) { subs.push(s.0.clone()) } }
+        let list = f.1.starts_with("Vec<") && inner is .Some
+        if subs.len() + 1 > room { subs = if list && room > 2 { ["*"] } else { [] } }
+        let n = if list && subs.len() > 0 { subs.len() + 1 } else { std.num.max(1, subs.len()) }
+        t.parts.push(Part { name: f.0.clone(), shape: if subs.len() == 0 { .Plain } else if list { .List } else { .Record }, first: if t.bits < PARAMS { t.bits } else { t.parts.len() % PARAMS }, subs })
+        t.bits = std.num.min(PARAMS, t.bits + n)
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        let all = ""
+        let ends: Vec<u64> = []
+        for i in 1..a.len() {
+            let s = std.sys.Fs.read_text(a[i])?
+            // Only the first file may begin with a doc comment.
+            let lines: Vec<str> = []
+            let top = i > 1
+            for l in s.split("\n") { if top && l.starts_with("///") { lines.push("// ${l[3..l.len()].clone()}") } else { if l.len() > 0 { top = false }; lines.push(l.clone()) } }
+            all.push(std.text.join(lines, "\n"))
+            ends.push(all.len())
+        }
+        let tree = blood.parse(all) catch { e => { std.sys.Stdio.write_out("can't read it: byte ${if e.diags.len() > 0 { blood.parse_offset(e.diags[0]) } else { 0u32 }}\n")?; return 1u8 } }
+        let t = Tool { src: all.clone(), t: move tree }
+        for i in 0..t.t.items.len() { if t.t.items[i].kind is .Fn { t.fns.insert(t.t.items[i].name.clone(), i) } }
+        let model = local_struct(t, "Model") ?? return 2u8
+        lay_out(mut t, model)
+        let draw = t.fns.get_cloned("draw") ?? return 2u8
+        if t.t.items[draw].kind.clone() is .Fn { params, body, .. } {
+            t.bind(params[0].name, Dep { place: .Model }); t.bind(params[1].name, Dep { place: .View })
+            let top = t.walk(body)
+            t.back(0)
+            let hits = ""
+            let on = t.fns.get_cloned("on") ?? return 2u8
+            let names: Vec<str> = []
+            for it in t.t.items { if it.name == "Msg" && it.kind is .Enum { variants } { for v in variants { names.push(v.name.clone()) } } }
+            if t.t.items[on].kind.clone() is .Fn { params: ps, body: act, .. } {
+                for n in names {
+                    t.variant = n.clone(); t.wrote = 0; t.loose = 0; t.cut = 0; t.added = 0
+                    t.bind(ps[0].name, Dep { place: .Model }); t.bind(ps[1].name, Dep { place: .Msg })
+                    t.wr(act)
+                    t.back(0)
+                    // A row that is taken out and put in again may come back different.
+                    for i in 0..t.parts.len() { let o = t.order(i); if t.parts[i].shape is .List && t.cut & o != 0 && t.added & o != 0 { t.wrote = t.wrote | t.whole(.Item(i)); t.loose = t.loose | t.whole(.Item(i)) } }
+                    let careful = (t.wrote & (top.shape | top.raw | top.deep)) | (t.loose & top.each) | (t.wrote & top.each & ~t.items())
+                    hits.push("        .$n => vein.Hit { mask: ${hex(t.wrote)}, loose: ${hex(t.loose)}, look: ${careful & ~RAW != 0} }\n")
+                }
+            }
+            if t.t.items[model].kind.clone() is .Struct { fields: fs } { t.put(fs[fs.len() - 1].span.hi, ", pub vx: vein.Journal = vein.Journal {}") }
+            t.put(all.len().to_u32(), "\n/// What decides which elements are outermost, and markup without a key there.\npub const VX_TOP: u64 = ${hex(top.shape & ~RAW)}\npub const VX_RAW: u64 = ${hex(if top.raw & RAW != 0 { (top.raw | top.shape) & ~RAW } else { 0 })}\n\n/// What each message can change, found by reading `on`.\npub fn vx_hit(msg: Msg) -> vein.Hit {\n    match msg {\n$hits    }\n}\n")
+        }
+        // The edits go back into their files, from the last to the first.
+        t.edits.sort_by({ x, y => if x.at != y.at { std.Ord.cmp(x.at, y.at) } else { std.Ord.cmp(x.order, y.order) } })
+        let from: u64 = 0
+        let e: u64 = 0
+        for i in 0..ends.len() {
+            let out = ""
+            while e < t.edits.len() && (t.edits[e].at < ends[i] || i + 1 == ends.len()) { out.push(all[from..t.edits[e].at]); out.push(t.edits[e].text); from = t.edits[e].at; e += 1 }
+            out.push(all[from..ends[i]]); from = ends[i]
+            let bits = a[i + 1].split("/")
+            std.sys.write_text("${a[0]}/${bits[bits.len() - 1]}", out)?
+        }
+        let names: Vec<str> = []
+        for p in t.parts { names.push("${p.name}@${p.first}${if p.subs.len() > 0 { "(${std.text.join(p.subs, " ")})" } else { "" }}") }
+        std.sys.Stdio.write_out("${t.sites} elements, ${t.coarse.len()} places it can't read\nbits: ${std.text.join(names, ", ")}\n")?
+        for c in t.coarse { std.sys.Stdio.write_out("  $c\n")? }
+        0u8
+    }
+}

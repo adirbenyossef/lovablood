@@ -1,0 +1,241 @@
+/// Walks `draw` and its helpers. In front of each element it writes which bits it depends on.
+namespace veinc
+
+pub fn hex(n: u64) -> str {
+    if n < 10 { return "$n" }
+    let out = ""
+    let digits = "0123456789abcdef"
+    let left = n.clone()
+    while left > 0 { let d = left % 16; out = "${digits[d..d + 1].clone()}$out"; left = left / 16 }
+    "0x$out"
+}
+
+const UNKNOWN: Sum = Sum { sub: std.u64.MAX, shape: std.u64.MAX, raw: std.u64.MAX, deep: std.u64.MAX, each: std.u64.MAX, keys: std.u64.MAX, keyless: true }
+
+fn Sum.add(mut s: Sum, o: Sum) { s.sub = s.sub | o.sub; s.shape = s.shape | o.shape; s.raw = s.raw | o.raw; s.deep = s.deep | o.deep; s.each = s.each | o.each; s.keys = s.keys | o.keys; s.keyless = s.keyless || o.keyless }
+
+/// What decides whether this spot is reached, seen from the element around it.
+fn Tool.here(t: Tool) -> u64 { t.rel | t.exits }
+
+fn Tool.wrap(mut t: Tool, id: blood.SurfaceExprId, before: str, after: str) { let s = t.t.exprs[ix(id)].span; t.put(s.lo, before); t.put(s.hi, after) }
+
+/// Evaluates code without elements, for what it does to local variables and whether it can leave.
+fn Tool.plain(mut t: Tool, id: blood.SurfaceExprId) -> u64 {
+    let d = t.dep(id); let m = t.flat(d)
+    if t.leaves(id) { t.exits = t.exits | m | t.rel }
+    m
+}
+
+/// The element or helper call may contain elements: is the view handed on here?
+fn Tool.viewed(mut t: Tool, id: blood.SurfaceExprId) -> bool {
+    match t.kind(id) {
+        .Path { name } => if t.find(name) is .Some(i) { t.env[i].dep.place is .View } else { false }
+        .Closure { params, body, .. } => {
+            // A closure's own parameter may hide the view around it.
+            let n = t.env.len(); for p in params { t.bind(p.name, Dep {}) }; let r = t.viewed(body); t.back(n); r
+        }
+        .Let { name, value, body, .. } => { if t.viewed(value) { return true }; let n = t.env.len(); t.bind(name, Dep {}); let r = t.viewed(body); t.back(n); r }
+        k => { for x in kids(k) { if t.viewed(x) { return true } }; false }
+    }
+}
+
+/// A body with its own account of what decides its content.
+fn Tool.inside(mut t: Tool, id: blood.SurfaceExprId, params: Vec<blood.SurfaceClosureParam>) -> Sum {
+    let n = t.env.len(); let rel = t.rel; let exits = t.exits; let pending = t.pending
+    t.rel = 0; t.exits = 0; t.pending = 0
+    for p in params { t.bind(p.name, Dep { place: .View }) }
+    let s = t.walk(id)
+    t.rel = rel; t.exits = exits; t.pending = pending; t.back(n)
+    s
+}
+
+pub fn Tool.walk(mut t: Tool, id: blood.SurfaceExprId) -> Sum {
+    let s = Sum {}
+    match t.kind(id) {
+        .Block { stmts, tail } => {
+            let n = t.env.len()
+            for x in stmts { let o = t.walk(x); s.add(o) }
+            if tail is .Some(x) { let o = t.walk(x); s.add(o) }
+            t.back(n)
+        }
+        .Let { name, value, body, .. } => {
+            if t.viewed(value) { t.say(value, "a value is made with the view"); return UNKNOWN }
+            let n = t.env.len(); let d = t.dep(value)
+            if t.leaves(value) { t.exits = t.exits | t.flat(d) | t.rel }
+            t.bind(name, d)
+            s = t.walk(body); t.back(n)
+        }
+        .LetPat { pat, value, otherwise, body, .. } => {
+            let n = t.env.len(); let d = t.dep(value)
+            if otherwise is .Some(x) { t.exits = t.exits | t.flat(d) | t.rel; let _ = t.dep(x) }
+            t.names(pat, Dep { mask: t.flat(d) }); s = t.walk(body); t.back(n)
+        }
+        .If { cond, then_branch, else_branch } => {
+            if !t.viewed(id) { let _ = t.plain(id); return s }
+            let n = t.env.len(); let c = t.dep(cond); let m = t.flat(c); let rel = t.rel; let ctl = t.ctl
+            t.rel = rel | m; t.ctl = ctl | m
+            let a = t.walk(then_branch); s.add(a)
+            if else_branch is .Some(x) { let b = t.walk(x); s.add(b) }
+            if t.leaves(then_branch) { t.exits = t.exits | t.rel }
+            t.rel = rel; t.ctl = ctl; t.back(n)
+        }
+        .Match { scrutinee, arms } => {
+            if !t.viewed(id) { let _ = t.plain(id); return s }
+            let sd = t.dep(scrutinee); let m = t.flat(sd); let rel = t.rel; let ctl = t.ctl
+            for a in arms {
+                let n = t.env.len(); t.names(a.pat, Dep { mask: m })
+                if a.guard is .Some(g) { let d = t.dep(g); m = m | t.flat(d) }
+                t.rel = rel | m; t.ctl = ctl | m
+                let o = t.walk(a.body); s.add(o); t.back(n)
+                if t.leaves(a.body) { t.exits = t.exits | t.rel }
+            }
+            t.rel = rel; t.ctl = ctl
+        }
+        .For { pat, start, end, access, body, otherwise, .. } => {
+            if !t.viewed(id) || otherwise is .Some { let _ = t.plain(id); if t.viewed(id) { t.say(id, "a loop with else draws"); return UNKNOWN }; return s }
+            let n = t.env.len(); let d = t.dep(start); let list: Option<u64> = if d.place is .Part(p) && t.parts[p].shape is .List && end is .None && !(access is .Mut) { .Some(p) } else { .None }
+            let m = if list is .Some(p) { d.mask | t.order(p) } else { t.flat(d) }
+            if end is .Some(x) { let e = t.dep(x); m = m | t.flat(e) }
+            let whole = if list is .Some(p) { Dep { mask: m, place: .Item(p) } } else { Dep { mask: m } }
+            if list is .Some(p) {
+                // A row whose key comes from its item alone shows that item wherever it is, so moving it changes nothing in it.
+                let free = Dep { mask: d.mask, place: .Item(p) }
+                t.names(pat, free); let dry = t.still(body); t.back(n)
+                if !dry.keyless && dry.keys != 0 && dry.keys & ~t.whole(.Item(p)) == 0 { whole = free }
+            }
+            t.names(pat, whole)
+            let gated = list is .Some && !t.leaves(body)
+            s = t.turns(id, body, m, gated, list ?? 0)
+            t.back(n)
+        }
+        .While { cond, body } => {
+            if !t.viewed(id) { let _ = t.plain(id); return s }
+            let n = t.env.len()
+            // What the body does to its own condition has to be seen first.
+            let c = t.dep(cond); let b = t.still(body); let c2 = t.dep(cond)
+            s = t.turns(id, body, t.flat(c) | t.flat(c2) | b.shape, false, 0); t.back(n)
+        }
+        .DotCall { recv, member, args, .. } => {
+            let on_view = if t.kind(recv) is .Path { name } { if t.find(name) is .Some(i) { t.env[i].dep.place is .View } else { false } } else { false }
+            if on_view { return t.site(id, member, args) }
+            if t.viewed(id) { t.say(id, "the view is handed to a method"); return UNKNOWN }
+            let _ = t.plain(id)
+        }
+        .Call { callee, args, .. } => {
+            if !t.viewed(id) { let _ = t.plain(id); return s }
+            s = t.helper(id, callee, args)
+        }
+        _ => { if t.viewed(id) { t.say(id, "the view is used in a way the tool doesn't know"); return UNKNOWN }; let _ = t.plain(id) }
+    }
+    s
+}
+
+/// Walks without writing anything down, to learn what a loop does to the variables around it.
+fn Tool.still(mut t: Tool, id: blood.SurfaceExprId) -> Sum { let was = t.emit; t.emit = false; let s = t.walk(id); t.emit = was; s }
+
+fn Tool.turns(mut t: Tool, id: blood.SurfaceExprId, body: blood.SurfaceExprId, decides: u64, gated: bool, list: u64) -> Sum {
+    let rel = t.rel; let ctl = t.ctl
+    t.rel = rel | decides; t.ctl = ctl | decides
+    if t.leaves(body) { let d = t.still(body); t.rel = t.rel | d.shape; t.ctl = t.ctl | d.shape }
+    let _ = t.still(body)
+    let s = t.walk(body)
+    s.each = s.each | s.sub | s.shape
+    if gated {
+        // Only the rows that a message touched are drawn, unless it changed something that every row uses.
+        let own = t.whole(.Item(list))
+        let span = t.t.exprs[ix(body)].span
+        t.wrap(id, "{ v.loop($list, ${hex(own)}, ${hex((s.sub | s.shape | s.raw) & ~own)}, ${hex(s.shape)}); ", "; v.done() }")
+        t.put(span.lo + 1, " if v.row() {"); t.put(span.hi - 1, "} ")
+    }
+    t.rel = rel; t.ctl = ctl
+    s
+}
+
+/// A helper that draws. It is read once, with a bit for each of its parameters, and each call says what those stand for.
+fn Tool.helper(mut t: Tool, id: blood.SurfaceExprId, callee: blood.SurfaceExprId, args: Vec<blood.SurfaceArg>) -> Sum {
+    let all = UNKNOWN
+    let name = t.text(callee)
+    let at = t.fns.get_cloned(name) ?? { t.say(id, "$name isn't in the app"); return all }
+    let .Fn { params, body, .. } = t.t.items[at].kind.clone() else { return all }
+    if params.len() != args.len() || params.len() > 24 { t.say(id, "$name has other parameters than this call"); return all }
+    let masks: Vec<u64> = []
+    for i in 0..args.len() {
+        let d = t.dep(args[i].value)
+        if t.typed(params[i].ty) == "Model" && !(d.place is .Model) { t.say(id, "$name gets another model"); return all }
+        masks.push(if d.place is .Model || d.place is .View { 0 } else { t.flat(d) })
+    }
+    if t.sums.get_cloned(name) is .None {
+        t.sums.insert(name.clone(), all)
+        let env = std.mem.replace(mut t.env, []); let was = (t.rel, t.ctl, t.exits, t.pending, t.emit)
+        t.rel = 0; t.ctl = 0; t.exits = 0; t.pending = 0; t.emit = true
+        for i in 0..params.len() {
+            let ty = t.typed(params[i].ty)
+            t.bind(params[i].name, if ty == "Model" { Dep { place: .Model } } else if ty.contains("View") { Dep { place: .View } } else { Dep { mask: bit(PARAMS + i) } })
+        }
+        let s = t.walk(body)
+        t.env = move env; t.rel = was.0; t.ctl = was.1; t.exits = was.2; t.pending = was.3; t.emit = was.4
+        t.sums.insert(name.clone(), s)
+    }
+    let inner = t.sums.get_cloned(name) ?? all
+    let here = t.here() | t.pending; t.pending = 0
+    let out = Sum { sub: put_in(inner.sub, masks), shape: put_in(inner.shape, masks) | here, raw: if inner.raw == 0 { 0 } else { put_in(inner.raw, masks) | here }, deep: put_in(inner.deep, masks), each: put_in(inner.each, masks), keys: put_in(inner.keys, masks), keyless: inner.keyless }
+    let list = std.text.join(masks.map({ m => hex(m) }), ", ")
+    t.wrap(id, "if v.enter(${ix(id)}, ${hex((out.sub | put_in(inner.shape | inner.raw, masks)) & ~RAW)}, [$list]) { ", "; v.leave() }")
+    out
+}
+
+fn put_in(mask: u64, args: Vec<u64>) -> u64 {
+    if mask == ALL { return ALL }
+    let out = mask & (((1u64 << 40) - 1) | RAW)
+    for i in 0..args.len() { if mask & bit(PARAMS + i) != 0 { out = out | args[i] } }
+    out
+}
+
+pub fn Tool.typed(t: Tool, id: blood.SurfaceTyId) -> str { let s = t.t.types[blood.Ordinal.index(id)].span; t.src[s.lo.to_u64()..s.hi.to_u64()].clone() }
+
+/// One call on the view.
+fn Tool.site(mut t: Tool, id: blood.SurfaceExprId, member: str, args: Vec<blood.SurfaceArg>) -> Sum {
+    let of: Vec<u64> = []
+    for a in args { if t.kind(a.value) is .Closure { of.push(0) } else { let d = t.dep(a.value); of.push(t.flat(d)) } }
+    if member == "describe" || member == "share_picture" { return Sum {} }
+    if member == "aria" || member == "feel" || member == "tip" || member == "disabled" {
+        for m in of { t.pending = t.pending | m }
+        t.pending = t.pending | t.here()
+        return Sum {}
+    }
+    if member == "trusted" { let m = of[0] | t.here(); return Sum { sub: m, raw: m | RAW, deep: m, keyless: true } }
+    // For each call: where its key is, and which arguments are its text. What is neither belongs to its opening tag.
+    let (key, words): (u64, Vec<u64>) = match member {
+        "el" | "text" => (1, if member == "text" { [3] } else { [] })
+        "button" | "hold" | "toggle" => (0, [2])
+        "link" => (0, [3])
+        "area" | "field" => (0, if member == "field" { [4] } else { [3] })
+        "select" => (0, [3, 4])
+        "status" => (0, [2])
+        _ => (0, [])
+    }
+    // The message that a button sends is found when it is pressed, so nothing on the page depends on it.
+    let msg: u64 = match member { "button" | "hold" | "press" | "dialog" | "popup" => 3, "toggle" => 4, "form" => 2, _ => 99 }
+    let own = t.pending; let says: u64 = 0; let place = t.here() | of[key]; t.pending = 0
+    if key == 1 { place = place | of[0] }
+    for i in 0..of.len() { if words.contains(i) { says = says | of[i] } else if i != key && i != msg && !(key == 1 && i == 0) { own = own | of[i] } }
+    let inner = Sum {}
+    let last = args.len() - 1
+    let holds = member == "el" || member == "press" || member == "form" || member == "dialog" || member == "popup"
+    if holds {
+        if t.kind(args[last].value) is .Closure { params, body, .. } { inner = t.inside(body, params) } else { t.say(id, "the body of $member isn't written here"); inner = UNKNOWN }
+    }
+    // Markup without a key can't be found again, so a body that has some is drawn as a whole when its parts come or go.
+    let raw = if inner.raw & RAW != 0 { (inner.raw & ~RAW) | inner.shape } else { inner.raw }
+    let shape = if inner.raw & RAW != 0 { 0 } else { inner.shape }
+    t.sites += 1
+    let sub = (inner.sub & ~RAW) | shape | raw
+    t.wrap(id, "if v.at(${ix(id)}, ${hex(own)}, ${hex(says)}, ${hex(sub)}, ${hex(shape)}, ${hex(raw)}) { ", " }")
+    Sum { sub: own | says | sub, shape: place, deep: inner.deep | shape | raw, each: inner.each, keys: of[key], keyless: of[key] == 0 }
+}
+
+/// Bit 63 is no dependency: it says that a body holds markup without a key.
+pub const RAW: u64 = 1u64 << 63
+
+/// The bits of all items of all lists.
+pub fn Tool.items(t: Tool) -> u64 { let out: u64 = 0; for i in 0..t.parts.len() { if t.parts[i].shape is .List { out = out | t.whole(.Item(i)) } }; out }

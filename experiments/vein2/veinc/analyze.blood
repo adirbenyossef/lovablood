@@ -1,0 +1,316 @@
+/// Says what every part of `draw` depends on, and what every message changes.
+///
+/// A dependency is a bit. The fields of the model get the first 40, in order: a plain field gets one, a small struct
+/// one for each of its fields, and a list of structs one for its order and one for each field of its items. The other
+/// 24 stand for the parameters of the helper that is being read. What can't be told apart gets every bit it could be.
+namespace veinc
+
+pub const PARAMS: u64 = 40
+pub const ALL: u64 = std.u64.MAX
+
+@derive(Copy)
+pub enum Place { Nothing, Model, Part(u64), Item(u64), View, Msg }
+
+@derive(Copy)
+pub struct Dep { pub mask: u64 = 0, pub place: Place = .Nothing }
+
+pub enum Shape { Plain, Record, List }
+pub struct Part { pub name: str, pub shape: Shape, pub first: u64, pub subs: Vec<str> }
+
+pub struct Bound { pub name: str, pub dep: Dep }
+pub struct Edit { pub at: u64, pub order: u64, pub text: str }
+
+/// What a body draws: what its elements depend on, whether they are there and in which order, and markup without a key.
+@derive(Copy)
+pub struct Sum { pub sub: u64 = 0, pub shape: u64 = 0, pub raw: u64 = 0, pub deep: u64 = 0, pub each: u64 = 0, pub keys: u64 = 0, pub keyless: bool = false }
+
+@derive(Copy)
+pub struct Wrote { pub wrote: u64, pub loose: u64, pub cut: u64, pub added: u64 }
+
+fn place_name(p: Place) -> str { match p { .Nothing => "-", .Model => "m", .Part(i) => "p$i", .Item(i) => "i$i", .View => "v", .Msg => "g" } }
+pub fn given(name: str, deps: Vec<Dep>) -> str { "$name ${std.text.join(deps.map({ d => "${place_name(d.place)}${d.mask}" }), " ")}" }
+
+pub struct Tool {
+    pub src: str
+    pub t: blood.Surface
+    pub fns: Map<str, u64> = Map.new()
+    pub parts: Vec<Part> = []
+    pub bits: u64 = 0
+    pub env: Vec<Bound> = []
+    pub depth: u64 = 0
+    /// What decides whether the code being read runs: in all, and since the element around it began.
+    pub ctl: u64 = 0
+    pub rel: u64 = 0
+    pub exits: u64 = 0
+    pub pending: u64 = 0
+    pub emit: bool = true
+    pub edits: Vec<Edit> = []
+    pub sums: Map<str, Sum> = Map.new()
+    /// For `on`: which message is asked about, what it writes, and which lists lose or gain items.
+    pub variant: str = ""
+    pub wrote: u64 = 0
+    pub loose: u64 = 0
+    pub cut: u64 = 0
+    pub added: u64 = 0
+    pub touched: Vec<u32> = []
+    pub sites: u64 = 0
+    /// Helpers that were read already, by what they were given.
+    pub known: Map<str, u64> = Map.new()
+    pub wrote_by: Map<str, Wrote> = Map.new()
+    pub coarse: Vec<str> = []
+}
+
+pub fn ix(id: blood.SurfaceExprId) -> u64 { blood.Ordinal.index(id) }
+pub fn Tool.kind(t: Tool, id: blood.SurfaceExprId) -> blood.SurfaceExprKind { t.t.exprs[ix(id)].kind.clone() }
+pub fn Tool.text(t: Tool, id: blood.SurfaceExprId) -> str { let s = t.t.exprs[ix(id)].span; t.src[s.lo.to_u64()..s.hi.to_u64()].clone() }
+fn Tool.line(t: Tool, id: blood.SurfaceExprId) -> u64 { let at = t.t.exprs[ix(id)].span.lo.to_u64(); t.src[0..at].clone().split("\n").len() }
+fn Tool.say(mut t: Tool, id: blood.SurfaceExprId, what: str) { if t.emit { let n = t.line(id); t.coarse.push("line $n: $what") } }
+
+pub fn Tool.put(mut t: Tool, at: u32, text: str) { if t.emit { let n = t.edits.len(); t.edits.push(Edit { at: at.to_u64(), order: n, text: text.clone() }) } }
+
+pub fn bit(n: u64) -> u64 { if n >= 64 { ALL } else { 1u64 << n.to_u32() } }
+fn run(first: u64, n: u64) -> u64 { let out: u64 = 0; for i in first..first + n { out = out | bit(i) }; out }
+
+pub fn Tool.whole(t: Tool, p: Place) -> u64 {
+    match p {
+        .Nothing | .View | .Msg => 0
+        .Model => run(0, t.bits)
+        .Part(i) => match t.parts[i].shape { .Plain => bit(t.parts[i].first), .Record => run(t.parts[i].first, t.parts[i].subs.len()), .List => run(t.parts[i].first, t.parts[i].subs.len() + 1) }
+        .Item(i) => run(t.parts[i].first + 1, t.parts[i].subs.len())
+    }
+}
+pub fn Tool.flat(t: Tool, d: Dep) -> u64 { d.mask | t.whole(d.place) }
+fn Tool.order(t: Tool, i: u64) -> u64 { bit(t.parts[i].first) }
+
+/// A field of something: as exact as the model's types allow.
+pub fn Tool.pick(t: Tool, d: Dep, name: str) -> Dep {
+    match d.place {
+        .Model => {
+            for i in 0..t.parts.len() { if t.parts[i].name == name { return Dep { mask: d.mask, place: .Part(i) } } }
+            Dep { mask: d.mask | t.whole(.Model) }
+        }
+        .Part(i) => {
+            if t.parts[i].shape is .Record { for k in 0..t.parts[i].subs.len() { if t.parts[i].subs[k] == name { return Dep { mask: d.mask | bit(t.parts[i].first + k) } } } }
+            Dep { mask: t.flat(d) }
+        }
+        .Item(i) => {
+            for k in 0..t.parts[i].subs.len() { if t.parts[i].subs[k] == name { return Dep { mask: d.mask | bit(t.parts[i].first + 1 + k) } } }
+            Dep { mask: t.flat(d) }
+        }
+        .Nothing | .View | .Msg => Dep { mask: d.mask }
+    }
+}
+
+pub fn Tool.find(t: Tool, name: str) -> Option<u64> {
+    let i = t.env.len()
+    while i > 0 { i -= 1; if t.env[i].name == name { return .Some(i) } }
+    .None
+}
+pub fn Tool.bind(mut t: Tool, name: str, dep: Dep) { t.env.push(Bound { name: name.clone(), dep }) }
+pub fn Tool.back(mut t: Tool, n: u64) { while t.env.len() > n { let _ = t.env.pop() ?? return } }
+
+/// The names a pattern gives, each depending on all of what was matched.
+pub fn Tool.names(mut t: Tool, pat: blood.SurfacePatId, dep: Dep) {
+    match t.t.pats[blood.Ordinal.index(pat)].kind.clone() {
+        .Name { path } => if !path.contains(".") && path.len() > 0 && path.byte(0) >= 'a' { t.bind(path, dep) }
+        .Variant { fields, .. } => for f in fields { if f.shorthand { t.bind(f.name, Dep { mask: t.flat(dep) }) } else { t.names(f.pat, Dep { mask: t.flat(dep) }) } }
+        .Tuple { items } => for p in items { t.names(p, Dep { mask: t.flat(dep) }) }
+        .Or { alts } => for p in alts { t.names(p, dep) }
+        _ => ()
+    }
+}
+
+/// The children of an expression that binds nothing.
+pub fn kids(k: blood.SurfaceExprKind) -> Vec<blood.SurfaceExprId> {
+    let out: Vec<blood.SurfaceExprId> = []
+    match k {
+        .Format { parts, .. } | .TaggedFormat { parts, .. } => for p in parts { if p is .Hole { expr } { out.push(expr) } }
+        .Unary { operand, .. } | .Propagate { operand } | .TryResult { operand } => out.push(operand)
+        .Binary { lhs, rhs, .. } => { out.push(lhs); out.push(rhs) }
+        .Field { base, .. } | .Applied { base, .. } => out.push(base)
+        .Call { callee, args, .. } => { out.push(callee); for a in args { out.push(a.value) } }
+        .DotCall { recv, args, .. } => { out.push(recv); for a in args { out.push(a.value) } }
+        .Index { base, index } => { out.push(base); out.push(index) }
+        .ByteSlice { base, lo, hi } => { out.push(base); if lo is .Some(x) { out.push(x) }; if hi is .Some(x) { out.push(x) } }
+        .Is { value, .. } | .Fail { value } | .Move { value } | .Repeat { value, .. } => out.push(value)
+        .Return { value } | .Break { value } => if value is .Some(x) { out.push(x) }
+        .Construct { fields, update, .. } => { for f in fields { out.push(f.value) }; if update is .Some(x) { out.push(x) } }
+        .Default { operand, fallback } => { out.push(operand); out.push(fallback) }
+        .Assign { place, value } => { out.push(place); out.push(value) }
+        .List { items } | .Tuple { items } => for x in items { out.push(x) }
+        .Recur { args } => for x in args { out.push(x) }
+        .Assert { cond } => out.push(cond)
+        .Block { stmts, tail } => { for x in stmts { out.push(x) }; if tail is .Some(x) { out.push(x) } }
+        .If { cond, then_branch, else_branch } => { out.push(cond); out.push(then_branch); if else_branch is .Some(x) { out.push(x) } }
+        .Let { value, body, .. } => { out.push(value); out.push(body) }
+        .LetPat { value, otherwise, body, .. } => { out.push(value); if otherwise is .Some(x) { out.push(x) }; out.push(body) }
+        .Match { scrutinee, arms } => { out.push(scrutinee); for a in arms { if a.guard is .Some(g) { out.push(g) }; out.push(a.body) } }
+        .Try { body, arms, .. } => { out.push(body); for a in arms { out.push(a.body) } }
+        .For { start, end, body, otherwise, .. } => { out.push(start); if end is .Some(x) { out.push(x) }; out.push(body); if otherwise is .Some(x) { out.push(x) } }
+        .While { cond, body } => { out.push(cond); out.push(body) }
+        .TailLoop { init, body } => { for x in init { out.push(x.value) }; out.push(body) }
+        .Closure { body, .. } | .Defer { body, .. } | .Errdefer { body, .. } => out.push(body)
+        .Comprehension { item, source, end, filter, .. } => { out.push(source); if end is .Some(x) { out.push(x) }; if filter is .Some(x) { out.push(x) }; out.push(item) }
+        _ => ()
+    }
+    out
+}
+
+/// Whether the code can leave before its end.
+pub fn Tool.leaves(t: Tool, id: blood.SurfaceExprId) -> bool {
+    match t.kind(id) {
+        .Return | .Break | .Recur | .Fail | .Propagate => true
+        .Closure => false
+        k => kids(k).any({ x => t.leaves(x) })
+    }
+}
+
+/// The variable at the root of a place such as `a.b[i].c`.
+fn Tool.root(t: Tool, id: blood.SurfaceExprId) -> Option<u64> {
+    match t.kind(id) {
+        .Path { name } => t.find(name.split(".")[0])
+        .Field { base, .. } | .Index { base, .. } => t.root(base)
+        _ => .None
+    }
+}
+
+/// A local variable changed: from now on it also depends on `mask` and on whatever decided that this ran.
+fn Tool.join(mut t: Tool, id: blood.SurfaceExprId, mask: u64) {
+    let i = t.root(id) ?? return
+    if t.env[i].dep.place is .View || t.env[i].dep.place is .Model { return }
+    let d = t.env[i].dep
+    t.env[i].dep = Dep { mask: t.flat(d) | mask | t.ctl }
+}
+
+const QUERIES: [str; 9] = ["any", "all", "count", "position", "find_index", "fold", "sum_by", "min_by", "max_by"]
+
+/// Everything that reading `id` can read.
+pub fn Tool.dep(mut t: Tool, id: blood.SurfaceExprId) -> Dep {
+    let k = t.kind(id)
+    match k {
+        .Path { name } => {
+            let bits = name.split(".")
+            let i = t.find(bits[0]) ?? return Dep {}
+            let d = t.env[i].dep
+            for j in 1..bits.len() { d = t.pick(d, bits[j]) }
+            d
+        }
+        .Field { base, name } => { let d = t.dep(base); t.pick(d, name) }
+        .Index { base, index } => {
+            let b = t.dep(base); let i = t.dep(index); let im = t.flat(i)
+            if b.place is .Part(p) && t.parts[p].shape is .List { Dep { mask: b.mask | im | t.order(p), place: .Item(p) } } else { Dep { mask: t.flat(b) | im } }
+        }
+        .Let { name, value, body, .. } => {
+            let n = t.env.len(); let d = t.dep(value); let dm = t.flat(d)
+            t.bind(name, d); let b = t.dep(body); let bm = t.flat(b); t.back(n); Dep { mask: dm | bm }
+        }
+        .LetPat { pat, value, otherwise, body, .. } => {
+            let n = t.env.len(); let d = t.dep(value); let m = t.flat(d)
+            if otherwise is .Some(x) { let o = t.dep(x); m = m | t.flat(o) }
+            t.names(pat, d); let b = t.dep(body); m = m | t.flat(b); t.back(n); Dep { mask: m }
+        }
+        .If { cond, then_branch, else_branch } => {
+            let n = t.env.len(); let c = t.dep(cond); let m = t.flat(c); let was = t.ctl; t.ctl = t.ctl | m
+            let a = t.dep(then_branch); m = m | t.flat(a)
+            if else_branch is .Some(x) { let b = t.dep(x); m = m | t.flat(b) }
+            t.ctl = was; t.back(n); Dep { mask: m }
+        }
+        .Is { value, pat } => { let d = t.dep(value); t.names(pat, d); Dep { mask: t.flat(d) } }
+        .Match { scrutinee, arms } => {
+            let s = t.dep(scrutinee); let m = t.flat(s); let was = t.ctl; t.ctl = t.ctl | m
+            for a in arms {
+                let n = t.env.len(); t.names(a.pat, s)
+                if a.guard is .Some(g) { let d = t.dep(g); m = m | t.flat(d); t.ctl = t.ctl | m }
+                let d = t.dep(a.body); m = m | t.flat(d); t.back(n)
+            }
+            t.ctl = was; Dep { mask: m }
+        }
+        .Try { body, arms, .. } => { let d = t.dep(body); let m = t.flat(d); for a in arms { let n = t.env.len(); t.names(a.pat, Dep { mask: m }); let b = t.dep(a.body); m = m | t.flat(b); t.back(n) }; Dep { mask: m } }
+        .Closure { params, body, .. } => { let n = t.env.len(); for p in params { t.bind(p.name, Dep { mask: t.ctl }) }; let d = t.dep(body); let m = t.flat(d); t.back(n); Dep { mask: m } }
+        .For { pat, start, end, body, otherwise, .. } => {
+            let n = t.env.len(); let s = t.dep(start); let m = t.flat(s)
+            if end is .Some(x) { let d = t.dep(x); m = m | t.flat(d) }
+            let was = t.ctl; t.ctl = t.ctl | m
+            t.names(pat, if s.place is .Part(p) && t.parts[p].shape is .List { Dep { mask: s.mask | t.order(p), place: .Item(p) } } else { Dep { mask: m } })
+            for _ in 0..2u64 { let d = t.dep(body); m = m | t.flat(d); t.ctl = t.ctl | m }
+            if otherwise is .Some(x) { let d = t.dep(x); m = m | t.flat(d) }
+            t.ctl = was; t.back(n); Dep { mask: m }
+        }
+        .While { cond, body } => {
+            let n = t.env.len(); let was = t.ctl; let m: u64 = 0
+            for _ in 0..2u64 { let c = t.dep(cond); m = m | t.flat(c); t.ctl = t.ctl | m; let d = t.dep(body); m = m | t.flat(d) }
+            t.ctl = was; t.back(n); Dep { mask: m }
+        }
+        .TailLoop { init, body } => {
+            let n = t.env.len(); let m: u64 = 0
+            for x in init { let d = t.dep(x.value); m = m | t.flat(d) }
+            for x in init { t.bind(x.name, Dep { mask: m }) }
+            for _ in 0..3u64 { let d = t.dep(body); m = m | t.flat(d); for i in n..t.env.len() { t.env[i].dep.mask = t.env[i].dep.mask | m } }
+            t.back(n); Dep { mask: m }
+        }
+        .Comprehension { item, pat, source, end, filter, .. } => {
+            let n = t.env.len(); let s = t.dep(source); let m = t.flat(s)
+            if end is .Some(x) { let d = t.dep(x); m = m | t.flat(d) }
+            t.names(pat, Dep { mask: m })
+            if filter is .Some(x) { let d = t.dep(x); m = m | t.flat(d) }
+            let d = t.dep(item); m = m | t.flat(d); t.back(n); Dep { mask: m }
+        }
+        .Assign { place, value } => { let p = t.dep(place); let v = t.dep(value); let m = t.flat(p) | t.flat(v); t.join(place, m); Dep { mask: m } }
+        .DotCall { recv, member, args, .. } => {
+            let r = t.dep(recv)
+            if r.place is .Part(p) && t.parts[p].shape is .List {
+                if member == "len" || member == "is_empty" { return Dep { mask: r.mask | t.order(p) } }
+                if args.len() > 0 && QUERIES.any({ q => q == member }) {
+                    let m = r.mask | t.order(p)
+                    for a in args { let d = t.closed(a.value, Dep { mask: r.mask | t.order(p), place: .Item(p) }); m = m | d }
+                    return Dep { mask: m }
+                }
+            }
+            if member == "clone" { return r }
+            let m = t.flat(r)
+            for a in args { m = m | t.closed(a.value, Dep { mask: t.flat(r) }) }
+            t.join(recv, m)
+            for a in args { if a.binder is .Mut { t.join(a.value, m) } }
+            Dep { mask: m }
+        }
+        .Call { callee, args, .. } => {
+            let deps: Vec<Dep> = []
+            let m: u64 = 0
+            for a in args { let d = t.dep(a.value); m = m | t.flat(d); deps.push(d) }
+            for a in args { if a.binder is .Mut { t.join(a.value, m) } }
+            if !deps.any({ d => !(d.place is .Nothing) }) { return Dep { mask: m } }
+            let name = t.text(callee)
+            let at = t.fns.get_cloned(name) ?? return Dep { mask: m }
+            if t.depth > 40 { return Dep { mask: m } }
+            let id_of = "${given(name, deps)} ${t.ctl}"
+            if t.known.get_cloned(id_of) is .Some(k2) { return Dep { mask: k2 } }
+            // A helper that calls itself gets everything it was given.
+            t.known.insert(id_of.clone(), m)
+            let .Fn { params, body, .. } = t.t.items[at].kind.clone() else { return Dep { mask: m } }
+            if params.len() != args.len() { return Dep { mask: m } }
+            // The helper is read as if it were written here, so that `shown(m, r)` costs only what it looks at.
+            let env = std.mem.replace(mut t.env, [])
+            for i in 0..params.len() { t.bind(params[i].name, deps[i]) }
+            t.depth += 1
+            let d = t.dep(body); let out = t.flat(d) | t.ctl
+            t.depth -= 1
+            t.env = move env
+            t.known.insert(id_of, out)
+            Dep { mask: out }
+        }
+        other => { let m: u64 = 0; for x in kids(other) { let d = t.dep(x); m = m | t.flat(d) }; Dep { mask: m } }
+    }
+}
+
+/// An argument, whose parameters stand for items when it is a closure.
+fn Tool.closed(mut t: Tool, id: blood.SurfaceExprId, item: Dep) -> u64 {
+    if t.kind(id) is .Closure { params, body, .. } {
+        let n = t.env.len()
+        for p in params { t.bind(p.name, item) }
+        let d = t.dep(body); let m = t.flat(d)
+        t.back(n)
+        return m
+    }
+    let d = t.dep(id)
+    t.flat(d)
+}

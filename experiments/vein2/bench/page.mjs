@@ -63,7 +63,7 @@ const suites = {
 const out = { name: q.get('name'), suite: q.get('suite'), agent: navigator.userAgent, samples: {} }
 try {
   const t = performance.now()
-  await (window.__boot ? window.__boot() : import(new URL('host.js', location.href).href))
+  await (window.__boot ? window.__boot() : import(new URL('host.js', location.href).href).then(h => h.ready?.()))
   out.ready = performance.now(); out.boot = out.ready - t
   const suite = suites[out.suite]
   await suite.before()

@@ -7,9 +7,9 @@ const { origin } = await serve()
 const pw = createRequire('/opt/node22/lib/node_modules/')('playwright')
 const b = await pw[browser].launch(), p = await b.newPage()
 const errors = []; p.on('pageerror', e => errors.push(e.message))
-await p.goto(`${origin}/out/fuzz-${name}/?bare`); await p.waitForTimeout(500)
-const r = await p.evaluate(async ({ steps, seed }) => {
-  const { instance: { exports: w } } = await WebAssembly.instantiateStreaming(fetch('/out/fuzz-now/app.wasm'), {})
+await p.goto(`${origin}/out/${process.env.APP ?? "fuzz"}-${name}/?bare`); await p.waitForTimeout(500)
+const r = await p.evaluate(async ({ steps, seed, app }) => {
+  const { instance: { exports: w } } = await WebAssembly.instantiateStreaming(fetch(`/out/${app}-now/app.wasm`), {})
   w.__wasm_call_ctors?.()
   const s = w.vein_open(), at = w.blood_alloc(1 << 20, 16) >>> 0, root = document.getElementById('app')
   const html = () => new TextDecoder().decode(new Uint8Array(w.memory.buffer, at, w.vein_html(s, at, 1 << 20) >>> 0))
@@ -54,6 +54,6 @@ const r = await p.evaluate(async ({ steps, seed }) => {
     out.steps++; out.elements += after.size
   }
   return out
-}, { steps: +steps, seed: +seed })
+}, { steps: +steps, seed: +seed, app: process.env.APP ?? "fuzz" })
 console.log(browser, name, 'seed', seed, JSON.stringify(r), errors.slice(0, 3).join(' | '))
 process.exit(r.problem || errors.length ? 1 : 0)

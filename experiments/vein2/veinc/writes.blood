@@ -1,0 +1,149 @@
+/// Reads `on`, once for each message, and says which bits that message can change. In Blood a function can only change
+/// what it was handed with `mut`, and nothing is global, so following `m` finds every change.
+namespace veinc
+
+/// The part of the model that an expression names, or nothing when it is about something else.
+fn Tool.spot(mut t: Tool, id: blood.SurfaceExprId) -> Option<Dep> {
+    match t.kind(id) {
+        .Path { name } => {
+            let bits = name.split(".")
+            let i = t.find(bits[0]) ?? return .None
+            let d = t.env[i].dep
+            if d.place is .Nothing | .View | .Msg { if d.mask == 0 { return .None }; return .Some(Dep { mask: d.mask }) }
+            for j in 1..bits.len() { d = t.pick(d, bits[j]) }
+            .Some(d)
+        }
+        .Field { base, name } => { let d = t.spot(base) ?? return .None; .Some(t.pick(d, name)) }
+        .Index { base, .. } => {
+            let d = t.spot(base) ?? return .None
+            if d.place is .Part(p) && t.parts[p].shape is .List { return .Some(Dep { place: .Item(p) }) }
+            .Some(Dep { mask: t.flat(d) })
+        }
+        _ => .None
+    }
+}
+
+/// The list and the index in `m.rows[i].paid`, when writing down the index again does nothing else.
+fn Tool.row(mut t: Tool, id: blood.SurfaceExprId) -> Option<(u64, str)> {
+    match t.kind(id) {
+        .Field { base, .. } => t.row(base)
+        .Index { base, index } => {
+            let d = t.spot(base) ?? return .None
+            let .Part(p) = d.place else { return .None }
+            if !(t.parts[p].shape is .List) { return .None }
+            if t.kind(index) is .Path | .Lit { .Some((p, t.text(index))) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+const READS: [str; 22] = ["len", "is_empty", "any", "all", "contains", "clone", "get_cloned", "get_view", "find", "filter", "map", "count", "position", "starts_with", "ends_with", "trim", "to_str", "slice", "split", "first", "last", "lookup"]
+
+fn Tool.write(mut t: Tool, d: Dep, exact: bool) { let m = t.flat(d); t.wrote = t.wrote | m; if !exact { t.loose = t.loose | m } }
+
+pub fn Tool.wr(mut t: Tool, id: blood.SurfaceExprId) {
+    match t.kind(id) {
+        .Assign { place, value } => {
+            t.wr(value)
+            let d = t.spot(place) ?? return
+            if d.place is .Part(p) && t.parts[p].shape is .List && t.text(value) == "[]" { t.wrote = t.wrote | t.order(p); t.cut = t.cut | t.order(p); return }
+            if d.place is .Part(p) { t.cut = t.cut | t.whole(d.place); let _ = p }
+            if t.row(place) is .Some(r) {
+                let i = blood.Ordinal.index(id).to_u32()
+                if !t.touched.contains(i) { t.touched.push(i); t.wrap(id, "{ ${t.model_name()}.vx.touch(${r.0}, ${r.1}); ", " }") }
+                t.write(d, true)
+            } else { t.write(d, false) }
+        }
+        .DotCall { recv, member, args, .. } => {
+            t.wr(recv)
+            for a in args { t.wr(a.value); t.given(a) }
+            if READS.any({ r => r == member }) { return }
+            let d = t.spot(recv) ?? return
+            if d.place is .Part(p) && t.parts[p].shape is .List {
+                let order = t.order(p)
+                match member {
+                    "push" | "insert" | "append" | "append_cloned" => { t.wrote = t.wrote | order; t.added = t.added | order }
+                    "remove" | "pop" | "retain" | "clear" | "truncate" => { t.wrote = t.wrote | order; t.cut = t.cut | order }
+                    "swap" | "reverse" | "sort" | "sort_by" => t.wrote = t.wrote | order
+                    _ => t.write(d, false)
+                }
+            } else { t.write(d, false) }
+        }
+        .Call { callee, args, .. } => {
+            for a in args { t.wr(a.value) }
+            let name = t.text(callee)
+            if t.fns.get_cloned(name) is .Some(at) && t.depth < 40 {
+                if t.t.items[at].kind.clone() is .Fn { params, body, .. } && params.len() == args.len() {
+                    let binds: Vec<Bound> = []
+                    for i in 0..params.len() {
+                        let d: Dep = if t.kind(args[i].value) is .Path { name: n } && n == "msg" { Dep { place: .Msg } }
+                            else if params[i].binder is .Mut { t.spot(args[i].value) ?? Dep {} } else { Dep {} }
+                        binds.push(Bound { name: params[i].name.clone(), dep: d })
+                    }
+                    if !binds.any({ b => !(b.dep.place is .Nothing) || b.dep.mask != 0 }) { return }
+                    let id_of = "${t.variant} ${given(name, binds.map({ b => b.dep }))}"
+                    if t.wrote_by.get_cloned(id_of) is .Some(w) { t.wrote = t.wrote | w.wrote; t.loose = t.loose | w.loose; t.cut = t.cut | w.cut; t.added = t.added | w.added; return }
+                    t.wrote_by.insert(id_of.clone(), Wrote { wrote: 0, loose: 0, cut: 0, added: 0 })
+                    let env = std.mem.replace(mut t.env, move binds)
+                    let was = Wrote { wrote: t.wrote, loose: t.loose, cut: t.cut, added: t.added }
+                    t.wrote = 0; t.loose = 0; t.cut = 0; t.added = 0
+                    t.depth += 1; t.wr(body); t.depth -= 1
+                    t.env = move env
+                    t.wrote_by.insert(id_of, Wrote { wrote: t.wrote, loose: t.loose, cut: t.cut, added: t.added })
+                    t.wrote = t.wrote | was.wrote; t.loose = t.loose | was.loose; t.cut = t.cut | was.cut; t.added = t.added | was.added
+                    return
+                }
+            }
+            for a in args { t.given(a) }
+        }
+        .Match { scrutinee, arms } => {
+            t.wr(scrutinee)
+            let on_msg = if t.kind(scrutinee) is .Path { name } && t.find(name) is .Some(i) { t.env[i].dep.place is .Msg } else { false }
+            for a in arms {
+                if on_msg && !t.fits(a.pat) { continue }
+                let n = t.env.len(); t.names(a.pat, Dep {})
+                if a.guard is .Some(g) { t.wr(g) }
+                t.wr(a.body); t.back(n)
+            }
+        }
+        .For { pat, start, access, end, body, otherwise, .. } => {
+            t.wr(start)
+            if end is .Some(x) { t.wr(x) }
+            let n = t.env.len()
+            let over = if access is .Mut { t.spot(start) } else { Option<Dep>.None }
+            t.names(pat, Dep {})
+            if over is .Some(d) { for i in n..t.env.len() { t.env[i].dep = if d.place is .Part(p) && t.parts[p].shape is .List { Dep { place: .Item(p) } } else { Dep { mask: t.flat(d) } } } }
+            t.wr(body)
+            if otherwise is .Some(x) { t.wr(x) }
+            t.back(n)
+        }
+        .Let { name, value, body, .. } => { t.wr(value); let n = t.env.len(); t.bind(name, Dep {}); t.wr(body); t.back(n) }
+        .LetPat { pat, value, otherwise, body, .. } => { t.wr(value); if otherwise is .Some(x) { t.wr(x) }; let n = t.env.len(); t.names(pat, Dep {}); t.wr(body); t.back(n) }
+        .Is { value, pat } => { t.wr(value); t.names(pat, Dep {}) }
+        .If { cond, then_branch, else_branch } => { let n = t.env.len(); t.wr(cond); t.wr(then_branch); if else_branch is .Some(x) { t.wr(x) }; t.back(n) }
+        .Closure { params, body, .. } => { let n = t.env.len(); for p in params { t.bind(p.name, Dep {}) }; t.wr(body); t.back(n) }
+        k => for x in kids(k) { t.wr(x) }
+    }
+}
+
+/// Something handed away with `mut` or `move` may come back as anything.
+fn Tool.given(mut t: Tool, a: blood.SurfaceArg) {
+    if !(a.binder is .View) { if t.spot(a.value) is .Some(d) { t.cut = t.cut | t.whole(.Model); t.write(d, false) } }
+}
+
+fn Tool.model_name(t: Tool) -> str {
+    for b in t.env { if b.dep.place is .Model { return b.name.clone() } }
+    "m"
+}
+
+/// Whether the message that is asked about could match.
+fn Tool.fits(t: Tool, pat: blood.SurfacePatId) -> bool {
+    match t.t.pats[blood.Ordinal.index(pat)].kind.clone() {
+        .Variant { path, .. } | .Name { path } => {
+            let bits = path.split("."); let last = bits[bits.len() - 1].clone()
+            last.len() == 0 || last.byte(0) >= 'a' || last == t.variant
+        }
+        .Or { alts } => alts.any({ p => t.fits(p) })
+        _ => true
+    }
+}

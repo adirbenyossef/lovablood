@@ -1,0 +1,2 @@
+/// Reads an app's draw function and says what each part depends on.
+Package { name: "veinc", trust: .Compiler, caps: [.Net, .Fs, .Env, .Stdio, .Process, .Clock], deps: [Dep { name: "blood", caps: [.Net] }] }

@@ -1,0 +1,65 @@
+/// Pages made by chance, to compare two runtimes. Each part of a page changes at its own pace, so one step keeps most of it.
+namespace app
+
+pub const TITLE: str = "Fuzz"
+
+pub enum Msg { Step, Said(str), Salt(str) }
+
+pub struct Model { pub step: u64 = 0, pub said: str = "", pub salt: str = "" }
+
+pub fn start(mut _m: Model, mut _cmds: vein.Cmds<Msg>) {}
+
+pub fn on(mut m: Model, move msg: Msg, mut _cmds: vein.Cmds<Msg>) {
+    match msg { .Step => m.step += 1, .Said(s) => { m.said = s; m.step += 1 }, .Salt(s) => m.salt = s }
+}
+
+priv fn mix(a: u64, b: u64) -> u64 { std.hash.xxh64(std.bytes.of_str("$a/$b"), 7) }
+
+priv const WORDS: [str; 9] = ["", "plain", "a & b < c > d \"e\" 'f'", "été 🩸 שלום", "&amp; &lt;", "two  spaces", " edge ", "line\nbreak", "x"]
+
+/// What chance says for the place `at` in this step: most places keep their answer for some steps.
+priv fn dice(m: Model, at: u64, what: u64) -> u64 { let h = mix(at + std.hash.xxh64(std.bytes.of_str(m.salt), 1) % 1_000_000_007, what); mix(h, (m.step + h % 7) / (1 + h % 9)) }
+
+priv fn word(n: u64) -> str { WORDS[n % 9].clone() }
+
+priv fn some(m: Model, at: u64, deep: u64, mut v: vein.View<Msg>) {
+    let count = dice(m, at, 1) % 7
+    let turn = dice(m, at, 2)
+    let used: Vec<u64> = []
+    for i in 0..count {
+        let k = (turn / 64 + i * (1 + turn % 5)) % 11
+        if used.contains(k) { continue }
+        used.push(k)
+        one(m, mix(at, k), "k$k", deep, mut v)
+    }
+}
+
+priv fn one(m: Model, at: u64, key: str, deep: u64, mut v: vein.View<Msg>) {
+    let class = if dice(m, at, 3) % 3 == 0 { "on" } else { "" }
+    let say = word(dice(m, at, 4))
+    if dice(m, at, 5) % 6 == 0 { v.tip(say) }
+    if dice(m, at, 6) % 7 == 0 { v.aria("expanded", if dice(m, at, 7) % 2 == 0 { "true" } else { "false" }) }
+    match at % 16 {
+        0 => v.text("p", key, class, say)
+        1 => v.button(key, class, say, .Step)
+        2 => v.field(key, class, "text", "Name", if dice(m, at, 8) % 2 == 0 { m.said } else { say }, { move s => .Said(s) })
+        3 => v.area(key, class, "Note", say, { move s => .Said(s) })
+        4 => v.select(key, class, "Pick", "${dice(m, at, 8) % 4}", [("0", "zero"), ("1", say), ("2", "two"), ("3", "three")], { move s => .Said(s) })
+        5 => v.link(key, class, if dice(m, at, 8) % 2 == 0 { "/a?b=1&c=2" } else { "https://example.com/" }, say)
+        6 => v.toggle(key, class, say, dice(m, at, 8) % 2 == 0, .Step)
+        7 => v.status(key, class, say)
+        8 => if deep > 0 { v.el("table", key, class) { mut v => v.el("tbody", "b", "") { mut v => for r in 0..dice(m, at, 9) % 6 { let k = (r * 3 + dice(m, at, 10)) % 7; v.el("tr", "r$k-$r", "") { mut v => v.text("td", "c", "", word(dice(m, mix(at, k), 4))); v.el("td", "d", "") { mut v => v.button("x", "", "x", .Step) } } } } } }
+        9 => v.press(key, class, "", .Step) { mut v => v.text("span", "t", "", say); if dice(m, at, 8) % 2 == 0 { v.text("b", "b", "", "b") } }
+        10 => v.form(key, class, .Step) { mut v => v.field("f", "", "text", "In", say, { move s => .Said(s) }); v.button("go", "", "Go", .Step) }
+        11 => v.hold(key, class, say, .Step)
+        12 => if deep > 0 { v.el("ul", key, class) { mut v => for r in 0..dice(m, at, 9) % 9 { let k = mix(dice(m, at, 10), r) % 1000; v.text("li", "l$k-$r", "", word(k)) } } }
+        _ => if deep > 0 { v.el(if at % 3 == 0 { "section" } else { "div" }, key, class) { mut v => some(m, at, deep - 1, mut v) } } else { v.text("span", key, class, say) }
+    }
+}
+
+pub fn draw(m: Model, mut v: vein.View<Msg>) {
+    v.button("step", "", "Step", .Step)
+    v.field("salt", "", "text", "Salt", m.salt, { move s => .Salt(s) })
+    v.text("p", "count", "", "${m.step}")
+    v.el("main", "main", "") { mut v => for i in 0..6u64 { one(m, mix(1000, i), "m$i", 4, mut v) } ; some(m, 77, 4, mut v) }
+}
