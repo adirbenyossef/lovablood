@@ -42,7 +42,7 @@ pub fn on(mut m: Model, move msg: Msg, mut cmds: vein.Cmds&lt;Msg&gt;) {
 }
 </code></pre>
 <h2 id="drawing-veinview">Drawing: <code>vein.View</code></h2>
-<p>Every element takes a <code>key</code> that is unique among its siblings, then a CSS class (or <code>&quot;&quot;</code>). Use plain, meaningful keys: people click an element in the preview and you get its keys. In a list, build the key from the item: <code>&quot;item-$i&quot;</code>.</p>
+<p>Every element takes a <code>key</code> that is unique among its siblings, then a CSS class (or <code>&quot;&quot;</code>). Use plain, meaningful keys: people click an element in the preview, and its keys lead to the line that you get. In a list, build the key from the item: <code>&quot;item-$i&quot;</code>.</p>
 <ul>
 <li><code>v.el(tag, key, class) { mut v =&gt; ... }</code> holds other elements. <code>v.text(tag, key, class, text)</code> holds only text.</li>
 <li><code>v.button(key, class, label, msg)</code>, <code>v.toggle(key, class, label, is_on, msg)</code>, <code>v.press(key, class, spoken_label, msg) { mut v =&gt; ... }</code> for a button with other content.</li>
@@ -53,6 +53,8 @@ pub fn on(mut m: Model, move msg: Msg, mut cmds: vein.Cmds&lt;Msg&gt;) {
 <li><code>v.dialog(key, class, title, close_msg) { mut v =&gt; ... }</code> is a window over the page, and <code>v.popup(key, class, label, close_msg) { mut v =&gt; ... }</code> a menu under its button. Draw it only while it is open. The host moves the focus into it, keeps Tab inside, sends <code>close_msg</code> on Escape and gives the focus back. Draw the title and a button that closes it yourself, and a full-page <code>v.el</code> around a dialog as its backdrop.</li>
 <li><code>v.hold(key, class, label, msg)</code> is a button that sends <code>msg</code> only after 0.9 seconds of holding, for what can&#39;t be undone. While it is held it has the attribute <code>data-holding</code>: fill it with CSS, and say &quot;Hold to delete&quot; in the label or beside it.</li>
 <li><code>v.feel(&quot;lean&quot;)</code> or <code>v.feel(&quot;drag&quot;)</code> before an element lets it follow the mouse or be dragged. See &quot;Motion&quot; below.</li>
+<li><code>v.tips(key, class)</code>, once and last on the page, is a bubble that names icon buttons when someone points at them. <code>v.tip(&quot;...&quot;)</code> before an element adds words of your own. Style it with <code>position: fixed</code> and <code>opacity: 0</code>, and show it with <code>[data-shown]</code>.</li>
+<li><code>v.divider(key, class, label, size, { move s =&gt; .Sized(s) })</code> right after an element is a line that people drag to size it. Use <code>--divide-KEY</code> in the CSS of both, in <code>clamp()</code> with a default, and hide it on a phone. <code>send</code> gets the width in pixels: keep it and give it back as <code>size</code>.</li>
 <li><code>v.status(key, class, text)</code> holds words that a screen reader says when they change, such as &quot;Saved&quot;. Draw it always, also with <code>&quot;&quot;</code>.</li>
 <li><code>v.aria(&quot;expanded&quot;, &quot;true&quot;)</code> adds an <code>aria-</code> attribute to the next element. Give <code>v.aria(&quot;label&quot;, &quot;Main&quot;)</code> before a <code>nav</code>.</li>
 <li><code>v.link(key, class, url, label)</code>, <code>v.image(key, class, url, alt)</code>, and <code>v.trusted(svg)</code> for constant markup only.</li>

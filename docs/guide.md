@@ -50,7 +50,7 @@ pub fn on(mut m: Model, move msg: Msg, mut cmds: vein.Cmds<Msg>) {
 
 ## Drawing: `vein.View`
 
-Every element takes a `key` that is unique among its siblings, then a CSS class (or `""`). Use plain, meaningful keys: people click an element in the preview and you get its keys. In a list, build the key from the item: `"item-$i"`.
+Every element takes a `key` that is unique among its siblings, then a CSS class (or `""`). Use plain, meaningful keys: people click an element in the preview, and its keys lead to the line that you get. In a list, build the key from the item: `"item-$i"`.
 
 - `v.el(tag, key, class) { mut v => ... }` holds other elements. `v.text(tag, key, class, text)` holds only text.
 - `v.button(key, class, label, msg)`, `v.toggle(key, class, label, is_on, msg)`, `v.press(key, class, spoken_label, msg) { mut v => ... }` for a button with other content.
@@ -61,6 +61,8 @@ Every element takes a `key` that is unique among its siblings, then a CSS class 
 - `v.dialog(key, class, title, close_msg) { mut v => ... }` is a window over the page, and `v.popup(key, class, label, close_msg) { mut v => ... }` a menu under its button. Draw it only while it is open. The host moves the focus into it, keeps Tab inside, sends `close_msg` on Escape and gives the focus back. Draw the title and a button that closes it yourself, and a full-page `v.el` around a dialog as its backdrop.
 - `v.hold(key, class, label, msg)` is a button that sends `msg` only after 0.9 seconds of holding, for what can't be undone. While it is held it has the attribute `data-holding`: fill it with CSS, and say "Hold to delete" in the label or beside it.
 - `v.feel("lean")` or `v.feel("drag")` before an element lets it follow the mouse or be dragged. See "Motion" below.
+- `v.tips(key, class)`, once and last on the page, is a bubble that names icon buttons when someone points at them. `v.tip("...")` before an element adds words of your own. Style it with `position: fixed` and `opacity: 0`, and show it with `[data-shown]`.
+- `v.divider(key, class, label, size, { move s => .Sized(s) })` right after an element is a line that people drag to size it. Use `--divide-KEY` in the CSS of both, in `clamp()` with a default, and hide it on a phone. `send` gets the width in pixels: keep it and give it back as `size`.
 - `v.status(key, class, text)` holds words that a screen reader says when they change, such as "Saved". Draw it always, also with `""`.
 - `v.aria("expanded", "true")` adds an `aria-` attribute to the next element. Give `v.aria("label", "Main")` before a `nav`.
 - `v.link(key, class, url, label)`, `v.image(key, class, url, alt)`, and `v.trusted(svg)` for constant markup only.

@@ -10,11 +10,21 @@ By hand: [install Lovablood](/developers). Then, for Claude Code:
 
     claude mcp add --scope user lovablood -- ~/.local/bin/lovablood mcp
 
-For Cursor, Claude Desktop, and other clients that take JSON, use the full path, because these apps often don't know your shell's `PATH`:
+For Cursor, Claude Desktop, and other clients that take JSON, use the full path with your own home folder, because these apps often don't know your shell's `PATH`:
 
 ```json
 { "mcpServers": { "lovablood": { "command": "/Users/you/.local/bin/lovablood", "args": ["mcp"] } } }
 ```
+
+Where that goes:
+
+| | The file | Afterwards |
+|---|---|---|
+| Cursor | `~/.cursor/mcp.json` for all your projects, or `.cursor/mcp.json` in one | The server is listed under Customize |
+| Claude Desktop on a Mac | `~/Library/Application Support/Claude/claude_desktop_config.json` | Quit Claude completely and open it again |
+| Claude Desktop on Linux | `~/.config/Claude/claude_desktop_config.json` | The same |
+
+If the file has other servers, add `lovablood` beside them. More about [Cursor](#cursor) and [Claude Desktop](#claude-desktop) is below.
 
 For Codex:
 
@@ -33,6 +43,10 @@ More about [Codex](#codex) is below.
 Built from source instead? The command is `dist/lovablood mcp`, or `scripts/docker.sh mcp` for Docker.
 
 Restart the client if the tools don't show up. Then ask your agent: *"Make me a tip splitter with Lovablood."*
+
+Which clients were tried, and how far, is in [What works](/docs/support).
+
+To try yours in ten minutes and tell us, follow [this short script](https://github.com/adirbenyossef/lovablood/blob/main/docs/try-it.md).
 
 ## An app in three calls
 
@@ -120,7 +134,7 @@ The same steps wait for you. The exit code is 0 when it worked.
 | `ask_lovablood` | Hands the work to Lovablood's own AI, on your provider and at your cost. PDFs, text files and pictures can go along |
 | `stop_work` | Stops it and returns to the latest version |
 | `restore_version` | Makes an old version the latest one |
-| `export_app` | A `tar.gz` that builds without Lovablood |
+| `export_app` | A `tar.gz` that builds without Lovablood: its address, and the file when Lovablood runs without Docker |
 | `send_to_github` | Asks you to send every version to a private repository in your GitHub account |
 | `app_data` | Tables, people and files of the preview or the published app, its daily visits, and names of secrets. Backups are only for the person |
 | `publish_app` | Asks you to put the app online in your own Google Cloud |
@@ -168,9 +182,26 @@ LOVABLOOD_PORT = "4700"
 - It shows a model about 10,000 tokens of an answer and cuts the rest out of the middle. The guide just fits, if it is read by itself.
 - Its models call tools from a script, which can read a picture from the disk and pass its bytes on. So a picture costs no tokens there, and the 20 KB above don't matter.
 
+## Cursor
+
+- Cursor asks before it uses a tool, unless you changed that in its settings.
+- When the server doesn't start, its Output panel has a list with "MCP Logs".
+- Its command line program reads the same file: `agent mcp list`, then `agent mcp list-tools lovablood`. Both work before you sign in.
+- Cursor's documentation has moved to [docs.grok.com](https://docs.grok.com/build/agents-window/mcp) and calls the app Grok Build. The file is the same there.
+
+## Claude Desktop
+
+- **Settings > Developer > Edit Config** opens the file, and makes it if there is none. Anthropic has begun to rearrange the settings: if you don't find it there, make or open the file yourself.
+- Anthropic's easier way for local servers is an [extension](https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop), a `.mcpb` file that installs with one click. Lovablood has none. It could only start the program, which you have to install first anyway. The file above still works.
+- Claude Desktop passes only a few variables on, such as `HOME` and `PATH`. Others go into the file, beside `args`: `"env": { "LOVABLOOD_PORT": "4700" }`.
+- Its logs say why a server didn't start: `~/Library/Logs/Claude/mcp-server-lovablood.log` on a Mac, and `~/.config/Claude/logs` on Linux.
+- In a chat it can't run commands on your computer, so an export is a link that you click.
+- On Windows the file is `%APPDATA%\Claude\claude_desktop_config.json`. Lovablood runs only inside WSL there, and nobody has tried to connect the two.
+
 ## Good to know
 
 - The studio opens with the agent if it isn't running, and closes with it. Set `LOVABLOOD_PORT` if port 4600 is taken.
+- If Lovablood runs in Docker, Docker has to be open before the client starts the tools. They look for `docker` in `/usr/local/bin`, in `/opt/homebrew/bin` and in Docker's own folder, so a short `PATH` is no problem.
 - The agent's work shows up in the studio like any other request, with its name.
 - Only one piece of work runs on an app at a time.
 - Agents that work on an exported app without Lovablood find what they need in its `AGENTS.md`.

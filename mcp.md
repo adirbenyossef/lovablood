@@ -22,7 +22,7 @@ command = "/Users/you/.local/bin/lovablood"
 args = ["mcp"]
 ```
 
-Claude Code is tested. Cursor, Codex and Claude Desktop use the same protocol, but nobody has tried them with Lovablood yet.
+Claude Code and Codex were tested as programs, with a scripted model in place of a real one. Cursor's command line program lists the tools. Nobody has built an app with Cursor or Claude Desktop yet. [Where each one's file is](/docs/agents#connect), and [what was tested](/docs/support).
 
 ## Then ask
 

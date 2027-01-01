@@ -26,7 +26,7 @@ Each version is one commit that passed the type and ownership check, the tests a
 
     Built-with: Lovablood 0.1.0
     Model: Claude Code, over MCP
-    Blood: 0.0.28
+    Blood: 0.0.30
 
 An update to the current server and view layer also has a line `Starter:`. Lovablood reads it at the next update, to tell your changes from its own.
 
@@ -39,18 +39,21 @@ An update to the current server and view layer also has a line `Starter:`. Lovab
     ./build.sh
     cd dist && ./server 8080
 
-Once it is built, `blood run server` in the project's folder starts it too, with data of its own in `data`. It needs Blood 0.0.28, Clang 16 or newer and `wasm-ld`. The project's own `README.md` lists the server's settings.
+Once it is built, `blood run server` in the project's folder starts it too, with data of its own in `data`. It needs Blood 0.0.30, Clang 16 or newer and `wasm-ld`. The project's own `README.md` lists the server's settings.
 
 ## Edit it in Fleam
 
-[Fleam](https://github.com/anartz/Blood-Ide) is a code editor for Blood, made by someone else. It is not part of Lovablood.
+[Fleam](https://github.com/anartz/Fleam-Code-Editor) is a code editor for Blood, made by someone else. It is not part of Lovablood.
 
-1. In Lovablood, press Share and then "Download the project". Unpack the file.
-2. [Download Fleam](https://github.com/anartz/Blood-Ide#download), version 1.0.8. It comes with Blood 0.0.28, the same release that new projects are made for. A project from an older Lovablood asks for Blood 0.0.25, which this Fleam refuses. Bring it up to date in Lovablood first, or change the unpacked copy:
-   - In `workspace.blood`, set `toolchain` to `"0.0.28"`.
-   - In the same file, add `source: .Blood` to each of the three `Grant` lines, for example `Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }`.
-   - Run `blood pkg update` with Blood 0.0.28.
-3. Open the folder in Fleam and run `./build.sh` once in its terminal. It needs Clang 16 or newer and `wasm-ld`.
+1. In Lovablood, press Share and then "Download the project". Unpack the file. If an older Lovablood made the project, bring it up to date in Lovablood first.
+2. [Download Fleam](https://github.com/anartz/Fleam-Code-Editor#download), version 1.1.4 or newer. It comes with Blood 0.0.30, which new projects are made for. On Linux, one line from that page installs it.
+3. Open the folder in Fleam and run `./build.sh` once in its terminal. It needs Clang 16 or newer and `wasm-ld`: on Ubuntu, `sudo apt install clang lld`. Apple's tools have no `wasm-ld`, so a Mac also needs `brew install llvm lld`.
 4. Press F5 and open `http://localhost:8080`.
 
-A breakpoint stops in the server's code, not in what runs in the browser. Fleam's author tried these steps on Linux with an exported app, whose own code needed no change ([issue 81](https://github.com/adirbenyossef/lovablood/issues/81)).
+F8 runs the tests. For a breakpoint, press F9 on a line and start with F6. It stops in the server's code, not in what runs in the browser.
+
+| System | What was tried |
+|---|---|
+| Linux, 64-bit PC | The build, F5, F8 and a breakpoint, by us on 2027-01-01 with Fleam 1.1.5 on Ubuntu 24.04, in a virtual display. Fleam's author tried it with earlier versions ([issue 81](https://github.com/adirbenyossef/lovablood/issues/81)) |
+| Mac with Apple silicon | Nobody has told us that they tried it. Fleam asks for macOS 15 and Apple's tools 16.3 to run programs |
+| Intel Mac | Nobody has told us that they tried it. Blood has no official compiler for it. Fleam brings one of its own and calls it experimental. It asks for macOS 13.5 to run programs |

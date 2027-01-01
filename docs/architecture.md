@@ -19,8 +19,13 @@ lovablood ── starts one worker per request ── ┤
 | `examples/` | The other example apps, each with the picture that the first page shows. `studio/examples.blood` is the list of what can be opened there |
 | `landing/` | The page at lovablood.dev: a Vein app like any other, built into static files by `scripts/landing.sh` |
 | `prompts/guide.md` | What a model is told about writing apps |
+| `prompts/improve.md` | What a model is told when someone chooses "Improve my request" |
 
 ## One request
+
+Before it, a person can choose "Improve my request" in the box. The chosen model then rewrites their words, without tools (`cli/improve.blood`), and for a change it also hears the app's name and the last requests, and the text comes back into the box. Only sending it starts what follows.
+
+The picker for the model (`studio/models.blood`) asks each connected provider which models it has (`cli/models.blood`). Nobody has to keep a list here.
 
 1. The server writes the request to `.lovablood/turn.json` and starts `lovablood turn DIR` as a separate process. A crash or a stop never takes the server down.
 2. The model reads and writes through eight tools. It can write only `.blood`, `.css` and `.md` files in `app/`. One tool copies a picture that was attached to the project into `app/pictures`; its first bytes decide what it is, and the model never handles them.
@@ -47,7 +52,7 @@ An older project gets the current server and view layer only when a person press
 
 ## Lovablood changes itself
 
-"Change Lovablood itself" on the first screen opens a project called Lovablood. It goes through the loop above. What differs between it and an app is in `cli/kinds.blood`: the paths a model may write, its tools, the checks, and what stays closed.
+"Lovablood itself", under the box on the first screen, opens a project called Lovablood. It goes through the loop above. What differs between it and an app is in `cli/kinds.blood`: the paths a model may write, its tools, the checks, and what stays closed.
 
 - **The source** is `dist/share/source.tar.gz`, which `scripts/pack.sh`, the second half of `scripts/build.sh`, packs from the files it builds, next to the packages they need. So the copy is exactly what the running program was made from, also in Docker, and nothing is downloaded. `COMMIT` beside it says which commit that is, when the build knows. An installation without these files says that it has no Lab.
 - **The copy** is a project in your projects folder with a git history of its own and no remote. The model can write to any path in it that git would record, except hidden ones on any level, such as `.git` and `.github`, and never through a link.
@@ -93,9 +98,13 @@ A backup (`cli/backup.blood`) is one file: a line that names its form, a line of
 
 **Our own view layer instead of Blood's `ui`.** Blood's official UI draws on a canvas in the browser. In our first experiment its demo was 307 KB of compressed WebAssembly against 14.5 KB for a small HTML app. Those were different apps, so read it as an order of magnitude. HTML also gives accessibility, search engines and real elements to point at. Blood's `ui` stays the plan for native apps.
 
-**An element's key is its address.** Each element has a `key`, and the keys from the outside in tell the model exactly what someone pointed at. Text can be edited without a model when its literal appears once in the code.
+**An element's key is its address.** Each element has a `key`, and the keys from the outside in lead to the line that drew it. [Veintap](https://github.com/Traves-Theberge/veintap)'s picker runs in the preview (`veintap/`). It reads the place of an element from an attribute, which `veintap/preview.js` writes on the open page: the server looks the keys up in the latest version's code (`cli/place.blood`). So nothing in the app is marked, and an export or a published app is the same as without it. The frame belongs to the app and could say anything, so the text for the model is always the server's own answer to the keys. What goes along stays above the box for requests, where it can be read and removed, and only their request sends it. When two calls have the same keys, such as in the two halves of an `if`, the words on the page decide, and otherwise the text names both. Text can be edited without a model when its literal appears once in the code.
+
+**The app can say what the picker says.** Both run in the same frame, and the studio can't tell their messages apart. So a selection goes into the request at once only while the person is selecting from the studio (`picking` in `studio/studio.blood`), which ends with the choice, Escape, or typing in the box. Whatever else comes, also from Veintap's own button and keys, is shown as an offer, and one press by the person takes it or drops it.
 
 **The host moves the focus, the app says where.** `v.dialog` and `v.popup` write which message closes them, and `vein/host.js` does the rest for every app: the focus goes in, stays, and comes back to what had it. A window itself takes the focus, not its first button, so that a key held down presses nothing. When a pressed button goes away with its message, `cmds.focus_if_lost` names the next place. When it is only switched off, with `v.disabled`, the browser drops the focus, so the host remembers the place and gives it back. Screen readers hear about the work through one line that is always in the page (`studio/aloud.blood`), because the conversation as a live region would read every step.
+
+**The host measures, the style decides.** `v.divider` lets people size what is before it. `vein/host.js` only sets its width as a variable and reads back what became of it, so the limits are in the CSS, in one place. The studio keeps the width in the browser, like the chosen model. What is beside the conversation follows its own width with container queries, not the window's. So it looks the same in a narrow window and beside a wide conversation.
 
 **A look that someone chose is a CSS rule at the end of `app/style.css`.** The browser sends an element's keys and classes, and values for six properties. The server checks them and writes the rule (`studio/look.blood`, `cli/look.blood`). For every element of a kind the rule names the class. For a single one it names the keys from the page's root down, because they lead to one element and need no change to the code. A new text, order or class leaves such a rule alone. When a model renames, moves or wraps the element, the rule finds nothing. So a comment above the rules and the guide ask it to change them along. The preview tries the same rule through one message, which `vein/host.js` takes only in a preview.
 

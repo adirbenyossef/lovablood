@@ -48,6 +48,8 @@ function step() {
   const had = root.contains(document.activeElement) && document.activeElement !== root ? document.activeElement : held
   morph(root, signed(read((p, n) => wasm.vein_html(session, p, n))))
   settle(had)
+  divideAll()
+  retip()
   // What is watched first, so that a list which the same message asked for counts as watched.
   const all = JSON.parse(read((p, n) => wasm.vein_cmds(session, p, n)))
   for (const c of all) if (c.op === 'watch') watch(c.a, Number(c.b))
@@ -79,6 +81,8 @@ function settle(had) {
   for (const w of over.splice(0).reverse()) {
     if (w.node.isConnected) over.unshift(w)
     else if (!back?.isConnected) back = w.from
+    // Who comes back to a button from its menu knows what it is.
+    if (!w.node.isConnected) quiet = tippable(back)
   }
   const fresh = [...root.querySelectorAll('[data-close]')].filter(n => !over.some(w => w.node === n))
   for (const node of fresh) over.push({ node, from: back })
@@ -93,7 +97,7 @@ addEventListener('keydown', e => {
   // Holding Enter must not press what gets the focus next.
   if (e.key === 'Enter' && e.repeat && e.target.closest?.('button, a')) { e.preventDefault(); return }
   const top = over.at(-1)?.node
-  if (!top || picking || e.isComposing) return
+  if (!top || e.isComposing) return
   if (e.key === 'Escape') { e.preventDefault(); send(0, top.dataset.close) }
   if (e.key !== 'Tab') return
   const stops = [...top.querySelectorAll(reachable)].filter(n => !n.matches(':disabled') && (n.checkVisibility?.() ?? true)), now = document.activeElement
@@ -143,12 +147,12 @@ function patch(have, want) {
   if (have.nodeType !== 1) { if (have.data !== want.data) have.data = want.data; return }
   // Whether a <details> is open is up to the reader, so a redraw leaves it alone. Without its tabindex a heading would lose the focus.
   const stays = a => a.name === 'open' && have.localName === 'details' || a.name === 'tabindex' && have === document.activeElement
-    || ['style', 'data-dragging'].includes(a.name) && 'feel' in have.dataset || ['data-holding', 'data-armed'].includes(a.name) && 'hold' in have.dataset
+    || ['style', 'data-dragging'].includes(a.name) && 'feel' in have.dataset || ['aria-valuenow', 'data-dragging', 'data-gliding'].includes(a.name) && 'divide' in have.dataset || ['style', 'data-shown', 'data-gliding', 'data-side'].includes(a.name) && 'tips' in have.dataset || ['data-holding', 'data-armed'].includes(a.name) && 'hold' in have.dataset
   for (const a of [...have.attributes]) if (!want.hasAttribute(a.name) && !stays(a)) have.removeAttribute(a.name)
   for (const a of want.attributes) if (have.getAttribute(a.name) !== a.value) have.setAttribute(a.name, a.value)
   if (have.tagName === 'TEXTAREA') { if (have.value !== want.value) have.value = want.value; return }
   if (have.tagName === 'INPUT') { if (have.value !== want.value) have.value = want.value; return }
-  if (have.tagName === 'IFRAME') return
+  if (have.tagName === 'IFRAME' || 'tips' in have.dataset) return
   children(have, want)
   if (have.tagName === 'SELECT' && have.value !== want.value) have.value = want.value
 }
@@ -207,7 +211,7 @@ function cameFrom() {
   try { const from = new URL(document.referrer); return from.host === location.host ? '' : from.host.replace(/^www\./, '') } catch { return '' }
 }
 root.addEventListener('click', e => {
-  if (!routes || picking || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+  if (!routes || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
   const to = e.target.closest('a[href]')?.getAttribute('href')
   if (to === '#') e.preventDefault()
   if (to && /^\/(?![\/_])/.test(to)) { e.preventDefault(); go(to) }
@@ -289,6 +293,8 @@ function random(low, high) {
 
 const byKey = key => root.querySelector(`[data-key="${CSS.escape(key)}"]`)
 
+// Apps show the body of whatever failed, so the app's own server not answering needs a sentence too.
+const NO_ANSWER = 'There was no answer. Check your connection and try again.'
 async function run(c) {
   const answer = (status, text) => send(2, c.id, status, text)
   if (c.op === 'after') setTimeout(() => answer(0, ''), Number(c.a))
@@ -307,7 +313,7 @@ async function run(c) {
       answer(r.status, r.ok ? '' : text)
       // Stripe's page doesn't open inside a frame, so there the parent page offers it.
       if (r.ok && url.startsWith('https://')) { if (parent === window) location.assign(url); else parent.postMessage(JSON.stringify({ vein: 'pay', text: url }), '*') }
-    } catch { answer(0, '') }
+    } catch { answer(0, NO_ANSWER) }
   } else if (c.op === 'data') {
     const name = c.a === 'list' && JSON.parse(c.b).table, seen = watched.get(name)
     if (name && !seen) unmarked.add(name)
@@ -315,7 +321,7 @@ async function run(c) {
       const r = await server('_data/' + c.a + (seen ? '?marks' : ''), { method: 'POST', body: c.b }), text = await r.text()
       if (seen) listed(seen, r.headers.get('x-mark'))
       answer(r.status, text)
-    } catch { if (seen) listed(seen, null); answer(0, '') }
+    } catch { if (seen) listed(seen, null); answer(0, NO_ANSWER) }
   } else if (c.op === 'save') {
     try { localStorage.setItem('vein:' + c.a, c.b) } catch { memory.set(c.a, c.b) }
   } else if (c.op === 'load') {
@@ -327,8 +333,6 @@ async function run(c) {
   else if (c.op === 'random') queueMicrotask(() => answer(200, String(random(BigInt(c.a), BigInt(c.b)))))
   else if (c.op === 'post') {
     const frame = root.querySelector(`iframe[data-key="${CSS.escape(c.a)}"]`)
-    // The arrow keys go to the app then. A frame that nobody has used yet can't take the focus by itself.
-    if (c.b === 'pick:on') frame?.focus()
     frame?.contentWindow?.postMessage(c.b, '*')
   }
   else if (c.op === 'copy') {
@@ -342,7 +346,6 @@ async function run(c) {
 }
 
 root.addEventListener('click', e => {
-  if (picking) return
   const t = e.target.closest('[data-click]')
   if (t && !t.matches(':disabled')) send(0, t.dataset.click)
 })
@@ -361,7 +364,7 @@ function hold(node) {
   node.dataset.holding = ''
   holding = { node, timer: setTimeout(() => { release(); if (node.isConnected && node.matches(':enabled')) send(0, node.dataset.hold) }, HOLD) }
 }
-const holds = e => !picking && e.target.closest?.('[data-hold]:enabled')
+const holds = e => e.target.closest?.('[data-hold]:enabled')
 root.addEventListener('pointerdown', e => { const b = !e.button && holds(e); if (b) hold(b) })
 root.addEventListener('pointerout', e => { if (holding && !holding.node.contains(e.relatedTarget)) release() })
 root.addEventListener('contextmenu', e => { if (holds(e)) e.preventDefault() })
@@ -374,7 +377,7 @@ root.addEventListener('keydown', e => {
   if (!e.repeat) hold(b)
 })
 // Firefox presses the button when Space comes up, whatever keydown said.
-root.addEventListener('keyup', e => { if (e.key === ' ' && !picking && e.target.closest?.('[data-hold]')) e.preventDefault() })
+root.addEventListener('keyup', e => { if (e.key === ' ' && e.target.closest?.('[data-hold]')) e.preventDefault() })
 // A screen reader presses without a pointer or a key, and can't hold: there the second press counts.
 root.addEventListener('click', e => {
   const b = !e.detail && holds(e)
@@ -390,7 +393,7 @@ const put = (node, vars) => { for (const name in vars) node.style.setProperty('-
 let leaning = null, dragged = null
 function rest() { if (leaning) put(leaning.node, { x: 0, y: 0 }); leaning = null }
 addEventListener('pointermove', e => {
-  if (e.pointerType !== 'mouse' || picking || calm.matches) return
+  if (e.pointerType !== 'mouse' || calm.matches) return
   const REACH = 28, near = b => e.clientX > b.left - REACH && e.clientX < b.right + REACH && e.clientY > b.top - REACH && e.clientY < b.bottom + REACH
   // The place is measured once, before it leans, or it would run after itself.
   if (leaning && !(leaning.node.isConnected && near(leaning.box))) rest()
@@ -403,7 +406,7 @@ document.documentElement.addEventListener('pointerleave', rest)
 addEventListener('scroll', rest, { capture: true, passive: true })
 
 root.addEventListener('pointerdown', e => {
-  const node = !picking && !e.button && e.target.closest('[data-feel="drag"]')
+  const node = !e.button && e.target.closest('[data-feel="drag"]')
   if (!node) return
   e.preventDefault()
   node.setPointerCapture(e.pointerId)
@@ -434,6 +437,145 @@ for (const what of ['pointerup', 'pointercancel']) addEventListener(what, e => {
   put(dragged.node, { tilt: '0deg' })
   delete dragged.node.dataset.dragging
   dragged = null
+})
+
+// The bubble of `tips`. Once one was there it is warm, and the next one comes at once.
+let tipped = null, tipping = 0, warm = 0, quiet = null
+const bubble = () => root.querySelector('[data-tips]')
+// The words of an element that nobody can read: they have no size, or go beyond its edge.
+function unread(node) {
+  const all = document.createTreeWalker(node, NodeFilter.SHOW_TEXT), edge = node.getBoundingClientRect().right, out = []
+  while (all.nextNode()) {
+    const words = document.createRange(), text = all.currentNode, end = Math.min(edge, text.parentNode.getBoundingClientRect().right) + 1
+    words.selectNodeContents(text)
+    const at = [...words.getClientRects()]
+    if (text.data.trim() && !(at.length && at.every(r => r.width > 2 && r.right <= end))) out.push(text.data.trim())
+  }
+  return out.join(' ')
+}
+function tipOf(node) {
+  // The browser's own would come too.
+  if (node.title) { node.dataset.title = node.title; node.removeAttribute('title') }
+  if (node.ariaExpanded === 'true') return ''
+  const words = unread(node)
+  return node.dataset.tip || (words || !node.textContent.trim() ? node.ariaLabel || node.dataset.title || words : '')
+}
+function tip(node) {
+  // Away from it before the first one came, which then doesn't come.
+  if (!node && !tipped) return clearTimeout(tipping)
+  if (node === tipped || node && node === quiet) return
+  quiet = null
+  clearTimeout(tipping)
+  const show = bubble(), text = show && node ? tipOf(node) : ''
+  if (!text) return untip()
+  const ready = tipped || Date.now() - warm < 400
+  tipping = setTimeout(() => place(node, text), ready ? 0 : 450)
+}
+function place(node, text) {
+  const show = bubble()
+  if (!show || !node.isConnected) return untip()
+  show.toggleAttribute('data-gliding', !!tipped)
+  tipped = node
+  show.textContent = text
+  const a = node.getBoundingClientRect(), b = { width: show.offsetWidth, height: show.offsetHeight }, GAP = 8
+  let side = getComputedStyle(node).getPropertyValue('--tip-side').trim() || 'bottom'
+  if (side === 'bottom' && a.bottom + GAP + b.height > innerHeight - 4) side = 'top'
+  if (side === 'top' && a.top - GAP - b.height < 4) side = 'bottom'
+  const inside = (at, size, all) => Math.round(Math.max(8, Math.min(at, all - size - 8)))
+  show.dataset.side = side
+  show.style.left = (side === 'right' ? a.right + GAP : inside(a.left + a.width / 2 - b.width / 2, b.width, innerWidth)) + 'px'
+  show.style.top = (side === 'right' ? inside(a.top + a.height / 2 - b.height / 2, b.height, innerHeight) : side === 'top' ? a.top - GAP - b.height : a.bottom + GAP) + 'px'
+  show.dataset.shown = ''
+}
+function untip() {
+  clearTimeout(tipping)
+  if (tipped) { warm = Date.now(); bubble()?.removeAttribute('data-shown') }
+  tipped = null
+}
+// After a redraw, what it names may be gone or have another name.
+function retip() {
+  if (!tipped) return
+  const text = tipped.isConnected ? tipOf(tipped) : ''
+  if (!text) untip()
+  else if (bubble()?.textContent !== text) place(tipped, text)
+}
+const tippable = n => n?.closest?.('[data-tip], button, a[href], label[data-files]')
+addEventListener('pointerover', e => { if (e.pointerType === 'mouse' && !dividing) tip(tippable(e.target)) })
+document.documentElement.addEventListener('pointerleave', untip)
+addEventListener('focusin', e => { if (e.target.matches?.(':focus-visible')) tip(tippable(e.target)) })
+addEventListener('focusout', untip)
+// What was pressed has done its work, so it stays without one until the pointer comes back.
+addEventListener('pointerdown', e => { quiet = tippable(e.target); untip(); warm = 0 }, true)
+addEventListener('keydown', e => { if (['Escape', 'Enter', ' '].includes(e.key)) untip() }, true)
+for (const what of ['scroll', 'blur', 'resize']) addEventListener(what, untip, { capture: what === 'scroll', passive: true })
+
+// A divider sizes what is before it. The app's style sets the limits, so the sizes are read back from the page.
+let dividing = null
+const sizes = node => [node.previousElementSibling, node.nextElementSibling].map(n => Math.round(n?.getBoundingClientRect().width ?? 0))
+function divide(node, size) {
+  const style = document.documentElement.style, name = '--divide-' + node.dataset.key
+  if (size > 0) style.setProperty(name, size + 'px')
+  else style.removeProperty(name)
+  const [before, after] = sizes(node)
+  style.setProperty(name + '-rest', after)
+  node.setAttribute('aria-valuenow', Math.round(100 * before / (before + after || 1)))
+  return before
+}
+// Goes there in one go, and then once more from where it was, so that the style can let it glide.
+function glide(node, size) {
+  const from = +node.dataset.divide
+  clearTimeout(node.gliding)
+  delete node.dataset.gliding
+  const to = divide(node, size) && size && sizes(node)[0], rest = sizes(node)[1]
+  document.documentElement.style.setProperty('--divide-' + node.dataset.key, from ? from + 'px' : 'initial')
+  sizes(node)
+  node.dataset.gliding = ''
+  node.gliding = setTimeout(() => { delete node.dataset.gliding }, 400)
+  divide(node, to)
+  document.documentElement.style.setProperty('--divide-' + node.dataset.key + '-rest', rest)
+  keep(node, to)
+}
+function keep(node, size) {
+  node.dataset.divide = size
+  send(1, node.dataset.input, 0, String(size))
+}
+function divideAll() {
+  for (const node of root.querySelectorAll('[data-divide]')) {
+    const now = document.documentElement.style.getPropertyValue('--divide-' + node.dataset.key) || '0px'
+    if (dividing?.node !== node && !(node.hasAttribute('aria-valuenow') && now === node.dataset.divide + 'px')) divide(node, +node.dataset.divide)
+  }
+}
+root.addEventListener('pointerdown', e => {
+  const node = !e.button && e.target.closest('[data-divide]')
+  if (!node) return
+  e.preventDefault()
+  node.focus({ focusVisible: false })
+  // Otherwise a frame beside it would take the pointer.
+  node.setPointerCapture(e.pointerId)
+  dividing = { node, id: e.pointerId, from: sizes(node)[0], x: e.clientX, to: 0, drawn: 0 }
+})
+addEventListener('pointermove', e => {
+  if (e.pointerId !== dividing?.id || e.clientX === dividing.x && !dividing.to) return
+  dividing.node.dataset.dragging = ''
+  dividing.to = Math.max(1, dividing.from + e.clientX - dividing.x)
+  // A mouse moves more often than the screen is drawn.
+  dividing.drawn ||= requestAnimationFrame(() => { if (dividing) { dividing.drawn = 0; divide(dividing.node, dividing.to) } })
+})
+for (const what of ['pointerup', 'pointercancel']) addEventListener(what, e => {
+  if (e.pointerId !== dividing?.id) return
+  const { node, to } = dividing
+  dividing = null
+  delete node.dataset.dragging
+  if (to && node.isConnected) { const size = divide(node, to); divide(node, size); keep(node, size) }
+})
+root.addEventListener('dblclick', e => { const node = e.target.closest('[data-divide]'); if (node) glide(node, 0) })
+root.addEventListener('keydown', e => {
+  const node = e.target.closest?.('[data-divide]')
+  if (!node || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
+  e.preventDefault()
+  // From where it is going, also while it is still on its way.
+  const now = +node.dataset.divide || sizes(node)[0], step = e.shiftKey ? 64 : 16
+  glide(node, Math.max(1, { ArrowLeft: now - step, ArrowRight: now + step, Home: 1, End: innerWidth }[e.key]))
 })
 
 const input = e => { const t = e.target.closest('[data-input]'); if (t && t.tagName !== 'IFRAME' && !t.dataset.files) send(1, t.dataset.input, 0, t.value) }
@@ -488,7 +630,7 @@ function listen(key) {
   ear.onend = () => { listening = null; tell({}) }
   try { ear.start(); tell({}) } catch { listening = null; tell({ problem: 'start' }) }
 }
-root.addEventListener('click', e => { const b = !picking && e.target.closest('[data-voice]:enabled'); if (b) listen(b.dataset.key) })
+root.addEventListener('click', e => { const b = e.target.closest('[data-voice]:enabled'); if (b) listen(b.dataset.key) })
 root.addEventListener('change', e => {
   const to = e.target.type === 'file' && e.target.closest('[data-files]')
   if (to) { upload(to, [...e.target.files]); e.target.value = '' }
@@ -515,85 +657,21 @@ root.addEventListener('keydown', e => {
   }
 })
 
-// Lovablood's preview toolbar: report which element someone points at. Only the parent page can turn it on.
-let picking = false, outline, marked, look
-const chain = node => {
-  const keys = []
-  for (let n = node.closest('[data-key]'); n && root.contains(n); n = n.parentElement?.closest('[data-key]')) keys.unshift(n.dataset.key)
-  return keys
-}
-// Tells the parent page where the arrow keys are, because the outline can only be seen.
-// Screen readers keep the arrow keys for reading, except in an application. So the app is one while someone points.
-function pointing(on) {
-  picking = on
-  if (!on) { for (const a of ['role', 'aria-label', 'tabindex', 'style']) root.removeAttribute(a); mark(null); return }
-  root.role = 'application'
-  root.ariaLabel = 'Up and down go through the app, Enter selects, Escape stops'
-  root.tabIndex = -1
-  root.style.outline = 'none'
-  root.focus({ preventScroll: true })
-}
-const say = node => parent.postMessage(JSON.stringify({ vein: 'mark', keys: chain(node), tag: node.tagName.toLowerCase(), text: (node.innerText ?? node.textContent).trim().replace(/\s+/g, ' ').slice(0, 80) }), '*')
-function pick(node) {
-  const text = node.children.length ? '' : node.textContent, s = getComputedStyle(node)
-  const same = node.classList.length ? root.querySelectorAll([...node.classList].map(c => '.' + CSS.escape(c)).join('')).length : 0
-  // In the order of LOOKS in studio/look.blood.
-  const has = [s.color, s.backgroundColor, s.fontSize, s.paddingTop, s.paddingLeft, s.borderTopLeftRadius]
-  parent.postMessage(JSON.stringify({ vein: 'pick', keys: chain(node), tag: node.tagName.toLowerCase(), text, class: [...node.classList].join(' '), same, look: has }), '*')
-}
-function mark(node) {
-  marked = node
-  if (!outline) {
-    outline = document.createElement('div')
-    outline.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #c8102e;border-radius:4px;transition:all .08s'
-    document.body.append(outline)
-  }
-  outline.hidden = !node
-  if (!node) return
-  const r = node.getBoundingClientRect()
-  Object.assign(outline.style, { left: r.left - 2 + 'px', top: r.top - 2 + 'px', width: r.width + 4 + 'px', height: r.height + 4 + 'px' })
-}
+let look
 addEventListener('message', e => {
   if (e.source === parent && parent !== window) {
-    if (e.data === 'pick:on') pointing(true)
     // CSS that Lovablood tries before it is saved. Only a preview takes it, never an app on a site of its own.
     if (!real && typeof e.data === 'string' && e.data.startsWith('look:')) {
-      look ??= document.head.appendChild(document.createElement('style'))
+      if (!look) { look = document.head.appendChild(document.createElement('style')); look.id = 'vein-look' }
       look.textContent = e.data.slice(5)
     }
     if (typeof e.data === 'string' && e.data.startsWith('go:')) go(e.data.slice(3))
     if (e.data === 'audit') parent.postMessage(JSON.stringify({ vein: 'audit', audit: audit() }), '*')
-    if (e.data === 'pick:off') pointing(false)
     return
   }
   for (const f of root.querySelectorAll('iframe[data-input]'))
     if (e.source === f.contentWindow && typeof e.data === 'string') send(1, f.dataset.input, 0, e.data)
 })
-addEventListener('mousemove', e => { if (picking) mark(e.target.closest?.('[data-key]')) })
-addEventListener('click', e => {
-  if (!picking) return
-  e.preventDefault()
-  e.stopPropagation()
-  const node = e.target.closest?.('[data-key]')
-  if (node && !isOff(e.target)) pick(node)
-}, true)
-// Browsers send no click for a button or field that is switched off, but they do say where the pointer went down and up.
-const isOff = node => !!node.closest?.(':disabled')
-let pressed = null
-addEventListener('pointerdown', e => { pressed = picking && e.button === 0 && isOff(e.target) ? e.target.closest('[data-key]') : null }, true)
-addEventListener('pointerup', e => { if (picking && pressed && pressed === e.target.closest?.('[data-key]')) pick(pressed) }, true)
-addEventListener('keydown', e => {
-  if (!picking || !['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(e.key)) return
-  e.preventDefault()
-  e.stopPropagation()
-  if (e.key === 'Escape') { parent.postMessage(JSON.stringify({ vein: 'unpick' }), '*'); return }
-  if (e.key === 'Enter') { if (marked) pick(marked); return }
-  const all = [...root.querySelectorAll('[data-key]')].filter(n => n.getClientRects().length)
-  const next = all[Math.max(0, Math.min(all.length - 1, all.indexOf(marked) + (e.key === 'ArrowDown' ? 1 : -1)))]
-  next?.scrollIntoView({ block: 'nearest' })
-  mark(next)
-  if (next) say(next)
-}, true)
 
 // What a search engine would read on each page, for Lovablood's SEO screen. Each page is drawn once in
 // a session of its own, and nothing that it asks for is run.

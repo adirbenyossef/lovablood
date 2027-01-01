@@ -5,9 +5,17 @@
 <p>By hand: <a href="/developers">install Lovablood</a>. Then, for Claude Code:</p>
 <pre tabindex="0"><code>claude mcp add --scope user lovablood -- ~/.local/bin/lovablood mcp
 </code></pre>
-<p>For Cursor, Claude Desktop, and other clients that take JSON, use the full path, because these apps often don&#39;t know your shell&#39;s <code>PATH</code>:</p>
+<p>For Cursor, Claude Desktop, and other clients that take JSON, use the full path with your own home folder, because these apps often don&#39;t know your shell&#39;s <code>PATH</code>:</p>
 <pre tabindex="0"><code>{ &quot;mcpServers&quot;: { &quot;lovablood&quot;: { &quot;command&quot;: &quot;/Users/you/.local/bin/lovablood&quot;, &quot;args&quot;: [&quot;mcp&quot;] } } }
 </code></pre>
+<p>Where that goes:</p>
+<div class="table"><table>
+<tr><th></th><th>The file</th><th>Afterwards</th></tr>
+<tr><td>Cursor</td><td><code>~/.cursor/mcp.json</code> for all your projects, or <code>.cursor/mcp.json</code> in one</td><td>The server is listed under Customize</td></tr>
+<tr><td>Claude Desktop on a Mac</td><td><code>~/Library/Application Support/Claude/claude_desktop_config.json</code></td><td>Quit Claude completely and open it again</td></tr>
+<tr><td>Claude Desktop on Linux</td><td><code>~/.config/Claude/claude_desktop_config.json</code></td><td>The same</td></tr>
+</table></div>
+<p>If the file has other servers, add <code>lovablood</code> beside them. More about <a href="#cursor">Cursor</a> and <a href="#claude-desktop">Claude Desktop</a> is below.</p>
 <p>For Codex:</p>
 <pre tabindex="0"><code>codex mcp add lovablood -- ~/.local/bin/lovablood mcp
 </code></pre>
@@ -19,6 +27,8 @@ args = [&quot;mcp&quot;]
 <p>More about <a href="#codex">Codex</a> is below.</p>
 <p>Built from source instead? The command is <code>dist/lovablood mcp</code>, or <code>scripts/docker.sh mcp</code> for Docker.</p>
 <p>Restart the client if the tools don&#39;t show up. Then ask your agent: <em>&quot;Make me a tip splitter with Lovablood.&quot;</em></p>
+<p>Which clients were tried, and how far, is in <a href="/docs/support">What works</a>.</p>
+<p>To try yours in ten minutes and tell us, follow <a href="https://github.com/adirbenyossef/lovablood/blob/main/docs/try-it.md">this short script</a>.</p>
 <h2 id="an-app-in-three-calls">An app in three calls</h2>
 <ol>
 <li><code>blood_guide</code> teaches the agent how an app is written. Blood is a new language, so it should not guess.</li>
@@ -85,7 +95,7 @@ lovablood use change_app - &lt; change.json              # long input from a fil
 <tr><td><code>ask_lovablood</code></td><td>Hands the work to Lovablood&#39;s own AI, on your provider and at your cost. PDFs, text files and pictures can go along</td></tr>
 <tr><td><code>stop_work</code></td><td>Stops it and returns to the latest version</td></tr>
 <tr><td><code>restore_version</code></td><td>Makes an old version the latest one</td></tr>
-<tr><td><code>export_app</code></td><td>A <code>tar.gz</code> that builds without Lovablood</td></tr>
+<tr><td><code>export_app</code></td><td>A <code>tar.gz</code> that builds without Lovablood: its address, and the file when Lovablood runs without Docker</td></tr>
 <tr><td><code>send_to_github</code></td><td>Asks you to send every version to a private repository in your GitHub account</td></tr>
 <tr><td><code>app_data</code></td><td>Tables, people and files of the preview or the published app, its daily visits, and names of secrets. Backups are only for the person</td></tr>
 <tr><td><code>publish_app</code></td><td>Asks you to put the app online in your own Google Cloud</td></tr>
@@ -124,9 +134,26 @@ LOVABLOOD_PORT = &quot;4700&quot;
 <li>It shows a model about 10,000 tokens of an answer and cuts the rest out of the middle. The guide just fits, if it is read by itself.</li>
 <li>Its models call tools from a script, which can read a picture from the disk and pass its bytes on. So a picture costs no tokens there, and the 20 KB above don&#39;t matter.</li>
 </ul>
+<h2 id="cursor">Cursor</h2>
+<ul>
+<li>Cursor asks before it uses a tool, unless you changed that in its settings.</li>
+<li>When the server doesn&#39;t start, its Output panel has a list with &quot;MCP Logs&quot;.</li>
+<li>Its command line program reads the same file: <code>agent mcp list</code>, then <code>agent mcp list-tools lovablood</code>. Both work before you sign in.</li>
+<li>Cursor&#39;s documentation has moved to <a href="https://docs.grok.com/build/agents-window/mcp">docs.grok.com</a> and calls the app Grok Build. The file is the same there.</li>
+</ul>
+<h2 id="claude-desktop">Claude Desktop</h2>
+<ul>
+<li><strong>Settings &gt; Developer &gt; Edit Config</strong> opens the file, and makes it if there is none. Anthropic has begun to rearrange the settings: if you don&#39;t find it there, make or open the file yourself.</li>
+<li>Anthropic&#39;s easier way for local servers is an <a href="https://support.claude.com/en/articles/10949351-getting-started-with-local-mcp-servers-on-claude-desktop">extension</a>, a <code>.mcpb</code> file that installs with one click. Lovablood has none. It could only start the program, which you have to install first anyway. The file above still works.</li>
+<li>Claude Desktop passes only a few variables on, such as <code>HOME</code> and <code>PATH</code>. Others go into the file, beside <code>args</code>: <code>&quot;env&quot;: { &quot;LOVABLOOD_PORT&quot;: &quot;4700&quot; }</code>.</li>
+<li>Its logs say why a server didn&#39;t start: <code>~/Library/Logs/Claude/mcp-server-lovablood.log</code> on a Mac, and <code>~/.config/Claude/logs</code> on Linux.</li>
+<li>In a chat it can&#39;t run commands on your computer, so an export is a link that you click.</li>
+<li>On Windows the file is <code>%APPDATA%\Claude\claude_desktop_config.json</code>. Lovablood runs only inside WSL there, and nobody has tried to connect the two.</li>
+</ul>
 <h2 id="good-to-know">Good to know</h2>
 <ul>
 <li>The studio opens with the agent if it isn&#39;t running, and closes with it. Set <code>LOVABLOOD_PORT</code> if port 4600 is taken.</li>
+<li>If Lovablood runs in Docker, Docker has to be open before the client starts the tools. They look for <code>docker</code> in <code>/usr/local/bin</code>, in <code>/opt/homebrew/bin</code> and in Docker&#39;s own folder, so a short <code>PATH</code> is no problem.</li>
 <li>The agent&#39;s work shows up in the studio like any other request, with its name.</li>
 <li>Only one piece of work runs on an app at a time.</li>
 <li>Agents that work on an exported app without Lovablood find what they need in its <code>AGENTS.md</code>.</li>
