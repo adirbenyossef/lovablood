@@ -115,13 +115,18 @@ function apply(words, text) {
   const str = () => { if (i >= end) wrong('a step is cut off'); const n = words[i++]; if (t + n > text.length) wrong('a text is cut off'); return text.slice(t, t += n) }
   // Few children are looked through, and many get an index once it pays.
   const find = key => {
-    const all = real_(at), n = asked.get(all) ?? 0
+    const all = real_(at), known = maps.get(all)
+    // The index first: counting the children costs a walk over all of them after every change.
+    if (known) return known.get(key) ?? wrong('no element ' + key)
+    const n = asked.get(all) ?? 0
     let e
-    if (all.childElementCount < 24) for (e = all.firstElementChild; e && e.dataset.key !== key;) e = e.nextElementSibling
-    else if (!maps.has(all) && n < 4) { asked.set(all, n + 1); e = all.querySelector(`:scope > [data-key="${CSS.escape(key)}"]`) }
-    else {
-      if (!maps.has(all)) { const m = new Map(); for (let c = all.firstElementChild; c; c = c.nextElementSibling) m.set(c.dataset.key, c); maps.set(all, m) }
-      e = maps.get(all).get(key)
+    if (n < 4) {
+      asked.set(all, n + 1)
+      if (all.childElementCount < 24) for (e = all.firstElementChild; e && e.dataset.key !== key;) e = e.nextElementSibling
+      else e = all.querySelector(`:scope > [data-key="${CSS.escape(key)}"]`)
+    } else {
+      const m = new Map(); for (let c = all.firstElementChild; c; c = c.nextElementSibling) m.set(c.dataset.key, c)
+      maps.set(all, m); e = m.get(key)
     }
     return e ?? wrong('no element ' + key)
   }
