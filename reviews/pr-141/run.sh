@@ -1,11 +1,13 @@
 #!/bin/bash
 # Runs PR #141's repair.sh with a real Claude Code, without giving the PR's code your sign-in.
-#   ./run.sh setup                 once: the container, and the PR's own setup.sh in it
+#   ./run.sh setup                 the throwaway container, and the PR's own setup.sh in it
 #   ./run.sh repair rounding       one repair (or: compile). Claude Code runs on this computer
-#   ./run.sh stop                  removes the container
-# In the container: everything from the PR, Sweat, Tears and Lovablood, with no network and no sign-in.
-# On this computer: only `claude -p`, with the fixed options below. Nothing that the container sends
-# becomes an option: it sends the brief (text for the model) and nothing else.
+#   ./run.sh stop                  deletes the container and its image
+# In the container: everything from the PR, Sweat, Tears and a Lovablood of its own. It gets no folder, port, volume
+# or setting of this computer, and no network once it is set up. Your own Lovablood (container and volume
+# "lovablood") is not touched.
+# On this computer: only `claude -p`, with the fixed options below and none of its own tools. Nothing that the
+# container sends becomes an option: it sends the brief (text for the model) and nothing else.
 # The PR wants Claude Code 2.1.358. With another version, set ANY_VERSION=1: the container's copy of env.sh
 # then names yours, and the result says so.
 # Limits: $0.50 and 5 minutes for each call, 4 calls for each repair.
@@ -14,11 +16,18 @@ PR=${PR:-7975647f041f15c9b4cc07d961302bedca40c4cb}
 BOX=bst141; CLAUDE=${CLAUDE:-claude}; HERE=$(cd "$(dirname "$0")" && pwd)
 X=/home/ubuntu/pr/experiments/blood-sweat-tears
 T=mcp__lovablood__
+# The independent check and the oath, as they are in the reviewed commit. Compared on this computer, not in the container.
+ORACLE="32cda05b6541718272c8103480cdeec64237eaf4179e59f7c40c926da31e8933 accept/accept_tests.blood
+20316c8d146e1f4566eeda18915ffa29723195991c7efa0e057911e39e30836a accept/package.blood
+7f9b0935468c5b3167c9c94e4dbd43fd5ed842ac14e38c1ca3c2458af6a9fc3a tears.oath.json"
+# What the container prints, without control characters that a terminal would act on.
+plain() { LC_ALL=C tr -cd '\11\12\40-\176'; }
 in_box() { docker exec "$BOX" "$@"; }
 
 setup() {
   docker build -q -t bst141 "$HERE/image" || exit 1
-  docker run -d --init --name "$BOX" --security-opt seccomp=unconfined --security-opt systempaths=unconfined --user ubuntu bst141 sleep infinity >/dev/null || exit 1
+  docker run -d --init --name "$BOX" --cap-drop ALL --security-opt no-new-privileges \
+    --memory 6g --pids-limit 2048 --security-opt seccomp=unconfined --security-opt systempaths=unconfined --user ubuntu bst141 sleep infinity >/dev/null || exit 1
   in_box bash -c "git init -q ~/pr && cd ~/pr && git fetch -q --depth 1 https://github.com/adirbenyossef/lovablood $PR && git checkout -q FETCH_HEAD && cd $X && ./setup.sh" || exit 1
   docker network disconnect bridge "$BOX" && echo "Set up. The container has no network from here on."
 }
@@ -62,9 +71,14 @@ JSON
     fi
     sleep 0.5
   done
-  cat "$out/repair.txt"
+  plain < "$out/repair.txt"
   echo "--- our own checks, which the author's scripts don't make"
-  docker cp -q "$HERE/verify.sh" "$BOX:/tmp/verify.sh"; in_box bash /tmp/verify.sh "$X" "$bug" 2>&1 | tee "$out/verify.txt"
+  docker cp -q "$HERE/verify.sh" "$BOX:/tmp/verify.sh"; in_box bash /tmp/verify.sh "$X" "$bug" 2>&1 | plain | tee "$out/verify.txt"
+  app=$(in_box sh -c "ls -d $X/work/apps/$bug-* | sort | tail -1")
+  while read -r want file; do
+    got=$(in_box cat "$app/$file" | { shasum -a 256 2>/dev/null || sha256sum; } | cut -d' ' -f1)
+    [ "$got" = "$want" ] && echo "unchanged, by its hash: $file" || echo "CHANGED: $file"
+  done <<<"$ORACLE" | tee -a "$out/verify.txt"
   echo "Claude Code: $version, $calls call(s)" | tee "$out/summary.txt"
   for f in "$out"/claude-*.jsonl; do
     echo "tool calls: $(grep '"type":"assistant"' "$f" | grep -o "\"name\":\"${T}[a-z_]*\"" | sort | uniq -c | tr '\n' ' ')"
@@ -76,6 +90,6 @@ JSON
 case "${1:-}" in
   setup) setup ;;
   repair) case "${2:-}" in rounding|compile) repair "$2" ;; *) sed -n '2,5p' "$0"; exit 2 ;; esac ;;
-  stop) docker rm -f "$BOX" ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  stop) docker rm -f "$BOX"; docker rmi bst141 ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
 esac
