@@ -30,7 +30,7 @@ export async function serve({ routes = {}, onResult = () => {}, port = 0 } = {})
     const m = path.match(/^\/(out\/[\w.-]+)\/$/)
     if (m) {
       const dir = join(here, m[1]), own = await readFile(join(dir, 'index.html'), 'utf8').catch(() => null)
-      const tail = url.searchParams.has('none') ? '' : url.searchParams.has('bare') ? '<script type="module">await (window.__boot ? window.__boot() : import(new URL("host.js", location.href).href).then(h => h.ready?.())); globalThis.__ready = performance.now()</script>' : '<script type="module" src="/bench/page.mjs"></script>'
+      const tail = url.searchParams.has('check') ? '<script type="module" src="/check.mjs"></script>' : url.searchParams.has('none') ? '' : url.searchParams.has('bare') ? '<script type="module">await (window.__boot ? window.__boot() : import(new URL("host.js", location.href).href).then(h => h.ready?.())); globalThis.__ready = performance.now()</script>' : '<script type="module" src="/bench/page.mjs"></script>'
       if (own) return send(200, TYPES['.html'], own.replace('<!--bench-->', tail))
       if (!ssr.has(dir)) ssr.set(dir, await drawn(dir))
       return send(200, TYPES['.html'], `<!doctype html><html lang="en" data-title="x"><head><meta charset="utf-8"><link rel="stylesheet" href="style.css"></head><body><div id="app">${ssr.get(dir)}</div>${tail}</body></html>`)

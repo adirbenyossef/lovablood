@@ -1,14 +1,9 @@
 // node same.mjs BROWSER APP-RUNTIME STEPS [SEED]: presses and types at random in a real app. After each event the page has to equal what
 // the app draws from nothing for its state at that moment. This is the test that the tool missed no dependency.
-import { createRequire } from 'node:module'
-import { serve } from './server.mjs'
+import { inside } from './open.mjs'
 import { weather } from './weather.mjs'
-const [browser, name, steps = 300, seed = 1] = process.argv.slice(2)
-const { origin } = await serve({ routes: { '/meteo/': weather } })
-const b = await createRequire('/opt/node22/lib/node_modules/')('playwright')[browser].launch(), p = await b.newPage()
-const errors = []; p.on('pageerror', e => errors.push(e.message)); p.on('console', m => m.type() === 'warning' && errors.push(m.text()))
-await p.goto(`${origin}/out/${name}/?none`)
-const r = await p.evaluate(async ({ steps, seed }) => {
+const [browser, name, steps = 300, seed = 1] = process.argv.slice(2), errors = []
+const r = await inside(browser, `/out/${name}/?check`, async ({ steps, seed }) => {
   const host = await import(new URL('host.js', location.href).href); await host.ready()
   const root = document.getElementById('app'), marks = ['data-click', 'data-input', 'data-close', 'data-hold', 'data-submit']
   const names = e => [...e.attributes].filter(a => !['tabindex', 'open'].includes(a.name)).map(a => a.name + '=' + (marks.includes(a.name) ? '' : a.value)).sort().join('|')
@@ -42,6 +37,6 @@ const r = await p.evaluate(async ({ steps, seed }) => {
   }
   out.redrawn = root.dataset.redrawn ?? 0
   return out
-}, { steps: +steps, seed: +seed })
+}, { steps: +steps, seed: +seed }, { routes: { '/meteo/': weather }, errors })
 console.log(name, 'seed', seed, JSON.stringify(r), [...new Set(errors)].slice(0, 3).join(' | '))
 process.exit(r.problem || errors.length ? 1 : 0)

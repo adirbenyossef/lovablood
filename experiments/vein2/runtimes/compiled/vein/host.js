@@ -52,7 +52,12 @@ function way(e) { const out = []; for (; e && e !== root; e = e.parentElement) i
 // `at` is the element for a click (0) and for new text (1), and a number for the rest.
 function send(kind, at, status = 0, text = '') {
   if (dead) return
-  if (!wasm) { waiting.push([kind, at, status, text]); load(); return }
+  if (!wasm) {
+    // As today: pressing again what seemed not to answer counts once. Of what was typed the last counts.
+    const old = kind < 2 ? waiting.findIndex(w => w[0] === kind && w[1] === at) : -1
+    if (old >= 0) waiting.splice(old, 1)
+    waiting.push([kind, at, status, text]); load(); return
+  }
   try {
     step(kind < 2 ? call(kind, 0, status, way(at), text) : call(kind, at, status, text))
     if (kind === 1) agree(at)

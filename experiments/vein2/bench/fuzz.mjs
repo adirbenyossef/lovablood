@@ -1,14 +1,9 @@
 // node fuzz.mjs BROWSER NAME STEPS [SEED]: presses and types at random in out/fuzz-NAME, and after each step compares the page with what
 // today's Vein draws from nothing for the same events. Also: an element whose whole path of names stays is the same element.
-import { createRequire } from 'node:module'
-import { serve } from './server.mjs'
-const [browser, name, steps = 400, seed = 1] = process.argv.slice(2)
-const { origin } = await serve()
-const pw = createRequire('/opt/node22/lib/node_modules/')('playwright')
-const b = await pw[browser].launch(), p = await b.newPage()
-const errors = []; p.on('pageerror', e => errors.push(e.message))
-await p.goto(`${origin}/out/${process.env.APP ?? "fuzz"}-${name}/?bare`); await p.waitForTimeout(500)
-const r = await p.evaluate(async ({ steps, seed, app }) => {
+import { inside } from './open.mjs'
+const [browser, name, steps = 400, seed = 1] = process.argv.slice(2), errors = []
+const r = await inside(browser, `/out/${process.env.APP ?? "fuzz"}-${name}/?check`, async ({ steps, seed, app }) => {
+  const host = await import(new URL('host.js', location.href).href); await host.ready?.(); await new Promise(r => setTimeout(r, 300))
   const { instance: { exports: w } } = await WebAssembly.instantiateStreaming(fetch(`/out/${app}-now/app.wasm`), {})
   w.__wasm_call_ctors?.()
   const s = w.vein_open(), at = w.blood_alloc(1 << 20, 16) >>> 0, root = document.getElementById('app')
@@ -54,6 +49,6 @@ const r = await p.evaluate(async ({ steps, seed, app }) => {
     out.steps++; out.elements += after.size
   }
   return out
-}, { steps: +steps, seed: +seed, app: process.env.APP ?? "fuzz" })
+}, { steps: +steps, seed: +seed, app: process.env.APP ?? "fuzz" }, { errors })
 console.log(browser, name, 'seed', seed, JSON.stringify(r), errors.slice(0, 3).join(' | '))
 process.exit(r.problem || errors.length ? 1 : 0)
