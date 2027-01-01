@@ -7,6 +7,8 @@ namespace veinc
 
 pub const PARAMS: u64 = 40
 pub const ALL: u64 = std.u64.MAX
+/// No dependency: what has it differs from one turn of a loop to the next.
+pub const TURN: u64 = 1u64 << 62
 
 @derive(Copy)
 pub enum Place { Nothing, Model, Part(u64), Item(u64), View, Msg }
@@ -22,7 +24,7 @@ pub struct Edit { pub at: u64, pub order: u64, pub text: str }
 
 /// What a body draws: what its elements depend on, whether they are there and in which order, and markup without a key.
 @derive(Copy)
-pub struct Sum { pub sub: u64 = 0, pub shape: u64 = 0, pub raw: u64 = 0, pub deep: u64 = 0, pub each: u64 = 0, pub keys: u64 = 0, pub keyless: bool = false }
+pub struct Sum { pub sub: u64 = 0, pub shape: u64 = 0, pub raw: u64 = 0, pub deep: u64 = 0, pub each: u64 = 0, pub keys: u64 = 0, pub common: u64 = ALL, pub keyless: bool = false }
 
 @derive(Copy)
 pub struct Wrote { pub wrote: u64, pub loose: u64, pub cut: u64, pub added: u64 }
@@ -43,6 +45,9 @@ pub struct Tool {
     pub rel: u64 = 0
     pub exits: u64 = 0
     pub pending: u64 = 0
+    /// In a loop, and not inside an element of its own for each turn. Which turn draws an element then decides what it says.
+    pub looped: bool = false
+    pub which: u64 = 0
     pub emit: bool = true
     pub edits: Vec<Edit> = []
     pub sums: Map<str, Sum> = Map.new()
@@ -226,7 +231,7 @@ pub fn Tool.dep(mut t: Tool, id: blood.SurfaceExprId) -> Dep {
             t.ctl = was; Dep { mask: m }
         }
         .Try { body, arms, .. } => { let d = t.dep(body); let m = t.flat(d); for a in arms { let n = t.env.len(); t.names(a.pat, Dep { mask: m }); let b = t.dep(a.body); m = m | t.flat(b); t.back(n) }; Dep { mask: m } }
-        .Closure { params, body, .. } => { let n = t.env.len(); for p in params { t.bind(p.name, Dep { mask: t.ctl }) }; let d = t.dep(body); let m = t.flat(d); t.back(n); Dep { mask: m } }
+        .Closure { params, body, .. } => { let n = t.env.len(); for p in params { t.bind(p.name, Dep { mask: t.ctl & ~TURN }) }; let d = t.dep(body); let m = t.flat(d); t.back(n); Dep { mask: m } }
         .For { pat, start, end, body, otherwise, .. } => {
             let n = t.env.len(); let s = t.dep(start); let m = t.flat(s)
             if end is .Some(x) { let d = t.dep(x); m = m | t.flat(d) }
@@ -292,8 +297,9 @@ pub fn Tool.dep(mut t: Tool, id: blood.SurfaceExprId) -> Dep {
             let env = std.mem.replace(mut t.env, [])
             for i in 0..params.len() { t.bind(params[i].name, deps[i]) }
             t.depth += 1
+            let was = t.ctl; t.ctl = was & ~TURN
             let d = t.dep(body); let out = t.flat(d) | t.ctl
-            t.depth -= 1
+            t.ctl = was; t.depth -= 1
             t.env = move env
             t.known.insert(id_of, out)
             Dep { mask: out }

@@ -15,6 +15,8 @@ fn fields(t: Tool, at: u64) -> Vec<(str, str)> {
 /// Gives each part of the model its bits. Structs are only opened while there is room.
 fn lay_out(mut t: Tool, model: u64) {
     let all = fields(t, model)
+    // Which rows of a long list are in sight is no part of the model, but the page depends on it like on a field.
+    if t.src.contains(".rows(") { t.parts.push(Part { name: SIGHT.clone(), shape: .Plain, first: 0, subs: [] }); t.bits = 1 }
     let left = all.len()
     for f in all {
         left -= 1
@@ -30,9 +32,48 @@ fn lay_out(mut t: Tool, model: u64) {
     }
 }
 
+fn plain(s: str) -> bool { s.len() > 1 && s.starts_with("\"") && s.ends_with("\"") && !s.contains("\\") && !s.contains("$$") }
+
+/// The plain words of `v.text(tag, key, class, "words")` with a key of its own, in the order of the code.
+fn said(src: str) -> Option<Vec<(u64, u64, str)>> {
+    let tree = (try blood.parse(src)).ok() ?? return .None
+    let t = Tool { src: src.clone(), t: move tree }
+    let out: Vec<(u64, u64, str)> = []
+    for e in t.t.exprs {
+        if e.kind is .DotCall { member, args, .. } && member == "text" && args.len() == 4 {
+            let key = t.text(args[1].value)
+            let at = t.t.exprs[ix(args[3].value)].span
+            if plain(key) && plain(t.text(args[3].value)) { out.push((at.lo.to_u64(), at.hi.to_u64(), key)) }
+        }
+    }
+    out.sort_by({ x, y => std.Ord.cmp(x.0, y.0) })
+    .Some(out)
+}
+
+/// What differs between two versions of a file, when that is only plain words on the page: JSON with the key, the old and the new
+/// words of each. Otherwise `build`: then the page waits for the compiler.
+fn words(old: str, new: str) -> str {
+    let a = said(old) ?? return "build"
+    let b = said(new) ?? return "build"
+    if a.len() != b.len() { return "build" }
+    let x: u64 = 0
+    let y: u64 = 0
+    let out: Vec<str> = []
+    for i in 0..a.len() {
+        if old[x..a[i].0] != new[y..b[i].0] { return "build" }
+        let was = old[a[i].0..a[i].1].clone()
+        let now = new[b[i].0..b[i].1].clone()
+        if was != now { out.push("[${a[i].2},$was,$now]") }
+        x = a[i].1; y = b[i].1
+    }
+    if old[x..old.len()] != new[y..new.len()] { return "build" }
+    "[${std.text.join(out, ",")}]"
+}
+
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
         let a = std.os.args()
+        if a.len() == 3 && a[0] == "--words" { let old = std.sys.Fs.read_text(a[1])?; let new = std.sys.Fs.read_text(a[2])?; std.sys.Stdio.write_out("${words(old, new)}\n")?; return 0u8 }
         let all = ""
         let ends: Vec<u64> = []
         for i in 1..a.len() {
@@ -67,11 +108,11 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
                     // A row that is taken out and put in again may come back different.
                     for i in 0..t.parts.len() { let o = t.order(i); if t.parts[i].shape is .List && t.cut & o != 0 && t.added & o != 0 { t.wrote = t.wrote | t.whole(.Item(i)); t.loose = t.loose | t.whole(.Item(i)) } }
                     let careful = (t.wrote & (top.shape | top.raw | top.deep)) | (t.loose & top.each) | (t.wrote & top.each & ~t.items())
-                    hits.push("        .$n => vein.Hit { mask: ${hex(t.wrote)}, loose: ${hex(t.loose)}, look: ${careful & ~RAW != 0} }\n")
+                    hits.push("        .$n => vein.Hit { mask: ${hex(t.wrote)}, loose: ${hex(t.loose)}, look: ${careful & ~(RAW | TURN) != 0} }\n")
                 }
             }
             if t.t.items[model].kind.clone() is .Struct { fields: fs } { t.put(fs[fs.len() - 1].span.hi, ", pub vx: vein.Journal = vein.Journal {}") }
-            t.put(all.len().to_u32(), "\n/// What decides which elements are outermost, and markup without a key there.\npub const VX_TOP: u64 = ${hex(top.shape & ~RAW)}\npub const VX_RAW: u64 = ${hex(if top.raw & RAW != 0 { (top.raw | top.shape) & ~RAW } else { 0 })}\n\n/// What each message can change, found by reading `on`.\npub fn vx_hit(msg: Msg) -> vein.Hit {\n    match msg {\n$hits    }\n}\n")
+            t.put(all.len().to_u32(), "\n/// What decides which elements are outermost, and markup without a key there.\npub const VX_TOP: u64 = ${hex(top.shape & ~RAW)}\npub const VX_SIGHT: u64 = ${hex(t.sight())}\npub const VX_RAW: u64 = ${hex(if top.raw & RAW != 0 { (top.raw | top.shape) & ~RAW } else { 0 })}\n\n/// What each message can change, found by reading `on`.\npub fn vx_hit(msg: Msg) -> vein.Hit {\n    match msg {\n$hits    }\n}\n")
         }
         // The edits go back into their files, from the last to the first.
         t.edits.sort_by({ x, y => if x.at != y.at { std.Ord.cmp(x.at, y.at) } else { std.Ord.cmp(x.order, y.order) } })
