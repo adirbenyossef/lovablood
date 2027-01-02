@@ -1,6 +1,11 @@
 /// Pure per-app spending-cap and rate-limit state machine (zero I/O, zero services).
 namespace quota_proxy
 
+/// Saturating u64 addition (prevents integer_overflow traps on untrusted/corrupt persisted values).
+pub fn sat_add_u64(a: u64, b: u64) -> u64 {
+    if std.u64.MAX - a < b { std.u64.MAX } else { a + b }
+}
+
 /// Hard limits enforced before any request is allowed to wake or call the private upstream app.
 @derive(Copy)
 pub struct QuotaConfig {
@@ -14,14 +19,14 @@ pub struct QuotaConfig {
     pub rate_limit_per_ip_per_min: u64 = 120
     /// Hard cap on distinct client IPs tracked in the current minute window (prevents map OOM under spoofed floods).
     pub max_tracked_ips: u64 = 4096
-    /// Conservative per-request in-flight egress reservation (prevents concurrent bursts overshooting the daily cap).
-    pub egress_reserve_bytes: u64 = 65_536
+    /// Worst-case per-request in-flight egress reservation (prevents concurrent bursts overshooting the daily cap).
+    pub egress_reserve_bytes: u64 = 4_227_328
 }
 
 /// Explicit decision returned before waking upstream.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum QuotaDecision {
-    Allow { reserved_egress: u64 }
+    Allow { reserved_egress: u64, ip_key: str, used_overflow: bool }
     BodyTooLarge { limit: u64 }
     RateLimited { retry_after_s: u64 }
     DailyRequestCap { used: u64, limit: u64, retry_after_s: u64 }
@@ -35,6 +40,10 @@ pub struct QuotaState {
     pub egress_bytes_today: u64 = 0
     pub egress_in_flight: u64 = 0
     pub blocked_today: u64 = 0
+    /// Unflushed deltas waiting for durable write-once persistence.
+    pub pending_requests: u64 = 0
+    pub pending_egress: u64 = 0
+    pub pending_blocked: u64 = 0
     pub minute_index: u64 = 0
     pub overflow_count: u64 = 0
     pub ip_counts: Map<str, u64> = Map.new<str, u64>()
@@ -66,6 +75,9 @@ priv fn roll_windows(mut st: QuotaState, now_s: u64) {
         st.requests_today = 0
         st.egress_bytes_today = 0
         st.blocked_today = 0
+        st.pending_requests = 0
+        st.pending_egress = 0
+        st.pending_blocked = 0
     }
     let minute = now_s / 60
     if minute > st.minute_index {
@@ -75,43 +87,60 @@ priv fn roll_windows(mut st: QuotaState, now_s: u64) {
     }
 }
 
-/// Normalizes a client IP key: caps length <= 64 and aggregates IPv6 addresses to their /64 prefix
-/// so a single /64 host cannot rotate addresses to bypass per-IP rate limits or exhaust `max_tracked_ips`.
+priv fn strip_leading_zeros_hex(s: str) -> str {
+    let low = std.text.ascii_lower_str(s)
+    let b = std.bytes.of_str(low)
+    let i: u64 = 0
+    while i + 1 < b.len() && b[i] == '0' {
+        i += 1
+    }
+    if i >= b.len() { "0" } else { low[i..low.len()].clone() }
+}
+
+/// Normalizes a client IP key: caps length <= 64, unwraps `::ffff:a.b.c.d` IPv4-mapped IPv6,
+/// expands `::` zero-compression, strips leading hex zeros, and aggregates IPv6 to its `/64` prefix
+/// so rotating addresses within one `/64` cannot bypass per-IP rate limits or exhaust `max_tracked_ips`.
 pub fn normalize_ip_key(ip: str) -> str {
     let trimmed = ip.trim()
     if trimmed.is_empty() {
         return "unknown"
     }
     let capped = if trimmed.len() > 64 { trimmed[0..64].clone() } else { trimmed }
-    if !capped.contains(":") {
-        return capped
+    let low = std.text.ascii_lower_str(capped)
+    if !low.contains(":") {
+        return low
     }
-    // IPv6: aggregate to first 4 hextets (/64).
-    let parts = capped.split(":")
+    if low.starts_with("::ffff:") {
+        let tail = low[7..low.len()].clone()
+        if tail.contains(".") && !tail.contains(":") {
+            return tail
+        }
+    }
+    // Expand IPv6 `::` compression into full 8-hextet representation, then keep first 4 hextets (/64).
+    let hextets: Vec<str> = []
+    if low.contains("::") {
+        let halves = low.splitn("::", 2)
+        let left: Vec<str> = if halves[0].is_empty() { [] } else { halves[0].split(":") }
+        let right: Vec<str> = if halves.len() > 1 && !halves[1].is_empty() { halves[1].split(":") } else { [] }
+        let total = left.len() + right.len()
+        let missing = if total < 8 { 8 - total } else { 0 }
+        for h in left { hextets.push(strip_leading_zeros_hex(h)) }
+        for _ in 0..missing { hextets.push("0") }
+        for h in right { hextets.push(strip_leading_zeros_hex(h)) }
+    } else {
+        for h in low.split(":") { hextets.push(strip_leading_zeros_hex(h)) }
+    }
     let out = ""
-    let taken: u64 = 0
-    for p in parts {
-        if taken >= 4 {
-            break
-        }
-        if taken > 0 {
-            out.push(":")
-        }
-        out.push(if p.is_empty() { "0" } else { p })
-        taken += 1
-    }
-    while taken < 4 {
-        if taken > 0 {
-            out.push(":")
-        }
-        out.push("0")
-        taken += 1
+    for i in 0..4 {
+        if i > 0 { out.push(":") }
+        let h = if i < hextets.len() { hextets[i].clone() } else { "0" }
+        out.push(h)
     }
     out.push("::/64")
     out
 }
 
-/// Evaluates all hard caps and reserves 1 request slot + in-flight egress budget if allowed.
+/// Evaluates all caps and reserves 1 request slot + worst-case in-flight egress budget if allowed.
 /// Must be called BEFORE waking or contacting the private upstream app.
 pub fn check_and_reserve(
     mut st: QuotaState,
@@ -123,61 +152,87 @@ pub fn check_and_reserve(
     roll_windows(mut st, now_s)
 
     if cfg.max_req_body_bytes > 0 && body_len > cfg.max_req_body_bytes {
-        st.blocked_today += 1
+        st.blocked_today = sat_add_u64(st.blocked_today, 1)
+        st.pending_blocked = sat_add_u64(st.pending_blocked, 1)
         return .BodyTooLarge { limit: cfg.max_req_body_bytes }
     }
 
     let retry_day = seconds_until_next_utc_day(now_s)
     if cfg.max_requests_per_day > 0 && st.requests_today >= cfg.max_requests_per_day {
-        st.blocked_today += 1
+        st.blocked_today = sat_add_u64(st.blocked_today, 1)
+        st.pending_blocked = sat_add_u64(st.pending_blocked, 1)
         return .DailyRequestCap { used: st.requests_today, limit: cfg.max_requests_per_day, retry_after_s: retry_day }
     }
-    let used_egress = st.egress_bytes_today + st.egress_in_flight
-    let remaining_egress: u64 = if cfg.max_egress_bytes_per_day > used_egress {
-        cfg.max_egress_bytes_per_day - used_egress
+
+    let reserve: u64 = if cfg.max_egress_bytes_per_day > 0 {
+        if cfg.egress_reserve_bytes == 0 || cfg.egress_reserve_bytes > cfg.max_egress_bytes_per_day {
+            cfg.max_egress_bytes_per_day
+        } else {
+            cfg.egress_reserve_bytes
+        }
     } else {
         0
     }
-    if cfg.max_egress_bytes_per_day > 0 && remaining_egress == 0 {
-        st.blocked_today += 1
+    let used_egress = sat_add_u64(st.egress_bytes_today, st.egress_in_flight)
+    if cfg.max_egress_bytes_per_day > 0 && sat_add_u64(used_egress, reserve) > cfg.max_egress_bytes_per_day {
+        st.blocked_today = sat_add_u64(st.blocked_today, 1)
+        st.pending_blocked = sat_add_u64(st.pending_blocked, 1)
         return .DailyEgressCap {
             used: used_egress,
             limit: cfg.max_egress_bytes_per_day,
             retry_after_s: retry_day,
         }
     }
-    let reserve: u64 = if cfg.max_egress_bytes_per_day > 0 {
-        if cfg.egress_reserve_bytes > 0 && cfg.egress_reserve_bytes < remaining_egress {
-            cfg.egress_reserve_bytes
-        } else {
-            remaining_egress
-        }
-    } else {
-        0
-    }
 
+    let ip_key = ""
+    let used_overflow = false
     if cfg.rate_limit_per_ip_per_min > 0 {
         let key = normalize_ip_key(client_ip)
         let cur = st.ip_counts.lookup(key.clone()) ?? 0
         if cur >= cfg.rate_limit_per_ip_per_min {
-            st.blocked_today += 1
+            st.blocked_today = sat_add_u64(st.blocked_today, 1)
+            st.pending_blocked = sat_add_u64(st.pending_blocked, 1)
             return .RateLimited { retry_after_s: seconds_until_next_minute(now_s) }
         }
         if cur == 0 && cfg.max_tracked_ips > 0 && st.ip_counts.len() >= cfg.max_tracked_ips {
-            // Bounded memory under spoofed-IP flood: use dedicated overflow counter (never collides with IP keys).
             if st.overflow_count >= cfg.rate_limit_per_ip_per_min {
-                st.blocked_today += 1
+                st.blocked_today = sat_add_u64(st.blocked_today, 1)
+                st.pending_blocked = sat_add_u64(st.pending_blocked, 1)
                 return .RateLimited { retry_after_s: seconds_until_next_minute(now_s) }
             }
             st.overflow_count += 1
+            used_overflow = true
         } else {
+            ip_key = key.clone()
             st.ip_counts.insert(move key, cur + 1)
         }
     }
 
-    st.requests_today += 1
-    st.egress_in_flight += reserve
-    .Allow { reserved_egress: reserve }
+    st.requests_today = sat_add_u64(st.requests_today, 1)
+    st.pending_requests = sat_add_u64(st.pending_requests, 1)
+    st.egress_in_flight = sat_add_u64(st.egress_in_flight, reserve)
+    .Allow { reserved_egress: reserve, ip_key: move ip_key, used_overflow }
+}
+
+/// Rolls back a request, egress, AND per-IP rate-limit reservation if durable persistence failed before calling upstream.
+pub fn rollback_reservation(mut st: QuotaState, reserved_egress: u64, ip_key: str, used_overflow: bool) {
+    if st.requests_today > 0 { st.requests_today -= 1 }
+    if st.pending_requests > 0 { st.pending_requests -= 1 }
+    if st.egress_in_flight >= reserved_egress {
+        st.egress_in_flight -= reserved_egress
+    } else {
+        st.egress_in_flight = 0
+    }
+    if used_overflow {
+        if st.overflow_count > 0 { st.overflow_count -= 1 }
+    } else if !ip_key.is_empty() {
+        let cur = st.ip_counts.lookup(ip_key.clone()) ?? 0
+        if cur <= 1 {
+            let _ = st.ip_counts.remove(ip_key)
+        } else {
+            st.ip_counts.insert(ip_key.clone(), cur - 1)
+        }
+    }
 }
 
 /// Releases the in-flight egress reservation and records actual response + header wire bytes.
@@ -188,11 +243,11 @@ pub fn finish_egress(mut st: QuotaState, reserved: u64, actual_bytes: u64, now_s
         st.egress_in_flight = 0
     }
     roll_windows(mut st, now_s)
-    st.egress_bytes_today += actual_bytes
+    st.egress_bytes_today = sat_add_u64(st.egress_bytes_today, actual_bytes)
+    st.pending_egress = sat_add_u64(st.pending_egress, actual_bytes)
 }
 
 /// Extracts the rightmost IP from the LAST `X-Forwarded-For` header line in a raw HTTP header block.
-/// Handles duplicate `X-Forwarded-For` lines safely (never trusts a caller-spoofed first header line).
 pub fn client_ip_from_raw_headers(raw_headers: str, public: bool) -> str {
     if !public {
         return "loopback"
@@ -200,31 +255,21 @@ pub fn client_ip_from_raw_headers(raw_headers: str, public: bool) -> str {
     let last_xff = ""
     for line in raw_headers.lines() {
         let trimmed = line.trim()
-        if trimmed.is_empty() {
-            continue
-        }
+        if trimmed.is_empty() { continue }
         let parts = trimmed.splitn(":", 2)
-        if parts.len() != 2 {
-            continue
-        }
+        if parts.len() != 2 { continue }
         if std.text.ascii_lower_str(parts[0].trim()) == "x-forwarded-for" {
             let val = parts[1].trim()
-            if !val.is_empty() {
-                last_xff = val
-            }
+            if !val.is_empty() { last_xff = val }
         }
     }
-    if last_xff.is_empty() {
-        return "unknown"
-    }
+    if last_xff.is_empty() { return "unknown" }
     let addrs = last_xff.split(",")
     let i = addrs.len()
     while i > 0 {
         i -= 1
         let cand = addrs[i].trim()
-        if !cand.is_empty() {
-            return cand
-        }
+        if !cand.is_empty() { return cand }
     }
     "unknown"
 }
@@ -235,15 +280,11 @@ pub fn join_cookies_from_raw_headers(raw_headers: str) -> str {
     for line in raw_headers.lines() {
         let trimmed = line.trim()
         let parts = trimmed.splitn(":", 2)
-        if parts.len() != 2 {
-            continue
-        }
+        if parts.len() != 2 { continue }
         if std.text.ascii_lower_str(parts[0].trim()) == "cookie" {
             let val = parts[1].trim()
             if !val.is_empty() {
-                if !out.is_empty() {
-                    out.push("; ")
-                }
+                if !out.is_empty() { out.push("; ") }
                 out.push(val)
             }
         }
@@ -254,24 +295,21 @@ pub fn join_cookies_from_raw_headers(raw_headers: str) -> str {
 /// Formats live quota counters as compact JSON for `/_quota`.
 pub fn status_json(st: QuotaState, cfg: QuotaConfig, now_s: u64) -> str {
     let req_rem = if cfg.max_requests_per_day > st.requests_today { cfg.max_requests_per_day - st.requests_today } else { 0 }
-    let egr_used = st.egress_bytes_today + st.egress_in_flight
+    let egr_used = sat_add_u64(st.egress_bytes_today, st.egress_in_flight)
     let egr_rem = if cfg.max_egress_bytes_per_day > egr_used { cfg.max_egress_bytes_per_day - egr_used } else { 0 }
     let reset_in = seconds_until_next_utc_day(now_s)
     "{\"day_index\":${st.day_index},\"requests_today\":${st.requests_today},\"max_requests_per_day\":${cfg.max_requests_per_day},\"requests_remaining\":$req_rem,\"egress_bytes_today\":${st.egress_bytes_today},\"egress_in_flight\":${st.egress_in_flight},\"max_egress_bytes_per_day\":${cfg.max_egress_bytes_per_day},\"egress_bytes_remaining\":$egr_rem,\"blocked_today\":${st.blocked_today},\"reset_in_seconds\":$reset_in}"
 }
 
-/// Returns true if a lowercase request header name must NOT be forwarded to upstream
-/// (hop-by-hop headers + `host` + `authorization` so callers cannot spoof upstream IAM tokens).
 pub fn is_blocked_req_header(name_lower: str) -> bool {
     match name_lower {
         "host" | "authorization" | "proxy-authorization" | "connection" | "keep-alive"
         | "proxy-authenticate" | "te" | "trailer" | "transfer-encoding" | "upgrade"
-        | "content-length" | "x-quota-admin" => true,
+        | "content-length" | "x-quota-admin" | "accept-encoding" => true,
         _ => false,
     }
 }
 
-/// Returns true if a lowercase upstream response header is safe to forward back to browsers.
 pub fn is_allowed_resp_header(name_lower: str) -> bool {
     match name_lower {
         "content-type" | "cache-control" | "etag" | "vary" | "location" | "set-cookie"
@@ -282,8 +320,6 @@ pub fn is_allowed_resp_header(name_lower: str) -> bool {
     }
 }
 
-/// Rewrites a `Location` header pointing at the private upstream URL into a relative path
-/// so the private `.run.app` hostname is never leaked to browsers.
 pub fn rewrite_location(loc: str, upstream_url: str) -> str {
     let base = if upstream_url.ends_with("/") {
         upstream_url[0..upstream_url.len() - 1].clone()
@@ -303,40 +339,55 @@ pub fn rewrite_location(loc: str, upstream_url: str) -> str {
     }
 }
 
-/// Strips any `Domain=` attribute from a `Set-Cookie` header so an app cannot widen cookie scope
-/// onto a parent domain.
 pub fn strip_cookie_domain(cookie: str) -> str {
     let parts = cookie.split(";")
     let out = ""
     for i in 0..parts.len() {
         let p = parts[i].trim()
-        if p.is_empty() {
-            continue
-        }
-        if i > 0 && std.text.ascii_lower_str(p).starts_with("domain=") {
-            continue
-        }
-        if !out.is_empty() {
-            out.push("; ")
-        }
+        if p.is_empty() { continue }
+        if i > 0 && std.text.ascii_lower_str(p).starts_with("domain=") { continue }
+        if !out.is_empty() { out.push("; ") }
         out.push(p)
     }
     out
 }
 
-/// Rejects control characters, whitespace, or `..` path traversal segments in forwarded path/query strings.
+/// Validates a `QUOTA_PREFIX` slug (empty or strictly `[a-z0-9][a-z0-9-]*`, max 32 chars).
+pub fn is_valid_quota_prefix(prefix: str) -> bool {
+    if prefix.is_empty() { return true }
+    let b = std.bytes.of_str(prefix)
+    if b.len() > 32 || !(std.text.is_ascii_lower(b[0]) || std.text.is_ascii_digit(b[0])) {
+        return false
+    }
+    if b[b.len() - 1] == '-' {
+        return false
+    }
+    for c in b {
+        if !(std.text.is_ascii_lower(c) || std.text.is_ascii_digit(c) || c == '-') {
+            return false
+        }
+    }
+    true
+}
+
+/// Rejects control chars, whitespace, leading `//`, dot-segment traversal, double-encoding `%25`,
+/// or disguised internal control routes (`/_quota`, `/healthz`).
 pub fn is_safe_path_and_query(path: str, query: str) -> bool {
-    if !path.starts_with("/") {
+    if !path.starts_with("/") || path.starts_with("//") {
         return false
     }
     let pb = std.bytes.of_str(path)
     for b in pb {
-        if b <= 32 || b == 127 {
+        if b <= 32 || b == 127 || b == '\\' {
             return false
         }
     }
-    for seg in path.split("/") {
-        if seg == ".." || std.text.ascii_lower_str(seg) == "%2e%2e" {
+    let low_path = std.text.ascii_lower_str(path)
+    if low_path.contains("%25") || low_path.contains("%2e") || low_path.contains("%2f") || low_path.contains("%5c") {
+        return false
+    }
+    for seg in low_path.split("/") {
+        if seg == ".." || seg == "." || seg.starts_with("..;") {
             return false
         }
     }
@@ -349,7 +400,6 @@ pub fn is_safe_path_and_query(path: str, query: str) -> bool {
     true
 }
 
-/// Constant-time token comparison (requires non-empty expected secret).
 pub fn token_matches(provided: str, expected: str) -> bool {
     if expected.is_empty() || provided.len() != expected.len() {
         return false
@@ -357,21 +407,14 @@ pub fn token_matches(provided: str, expected: str) -> bool {
     std.crypto.ct_eq(std.bytes.of_str(provided), std.bytes.of_str(expected))
 }
 
-/// Validates basic 3-part JWT structure (no whitespace or control chars) and parses the numeric `exp` claim.
 pub fn jwt_exp_from_token(jwt: str) -> u64 {
     for b in std.bytes.of_str(jwt) {
-        if b <= 32 || b == 127 {
-            return 0
-        }
+        if b <= 32 || b == 127 { return 0 }
     }
     let parts = jwt.split(".")
-    if parts.len() != 3 {
-        return 0
-    }
+    if parts.len() != 3 { return 0 }
     let decoded = base64url_decode(parts[1])
-    if decoded.is_empty() {
-        return 0
-    }
+    if decoded.is_empty() { return 0 }
     let v = std.json.decode<std.json.Value>(std.text.from_utf8_lossy(decoded)) catch { std.json.Bad { .. } => return 0 }
     (v.get("exp") ?? std.json.Value.Null).as_u64() ?? 0
 }
@@ -391,13 +434,9 @@ priv fn base64url_decode(s: str) -> Vec<u8> {
     let acc: u32 = 0
     let bits: u32 = 0
     for c in raw {
-        if c == '=' {
-            break
-        }
+        if c == '=' { break }
         let v = b64url_val(c)
-        if v < 0 {
-            return []
-        }
+        if v < 0 { return [] }
         acc = (acc << 6) | v.to_u32()
         bits += 6
         if bits >= 8 {

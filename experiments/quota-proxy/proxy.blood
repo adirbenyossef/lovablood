@@ -11,6 +11,12 @@ pub fn utc_now_s() -> u64 needs { std.sys.Clock } {
     if ns <= 0 { 0 } else { (ns / 1_000_000_000).to_u64() }
 }
 
+/// Returns current Unix UTC epoch milliseconds using `std.sys.Clock.wall()`.
+pub fn utc_now_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns <= 0 { 0 } else { (ns / 1_000_000).to_u64() }
+}
+
 /// How the proxy authenticates to the private upstream app.
 pub enum AuthMode {
     /// Cloud Run `--no-allow-unauthenticated`: fetches & caches a Google OIDC identity token from metadata server.
@@ -26,6 +32,7 @@ pub struct ProxyConfig {
     pub auth: AuthMode
     pub timeout_s: u64 = 15
     pub max_response_bytes: u64 = 4_194_304 // 4 MiB per response safety cap
+    pub max_header_bytes: u64 = MAX_HEADER_DUMP_BYTES
     pub admin_token: str = ""
     pub public: bool = false
 }
@@ -67,7 +74,7 @@ priv fn temp_dir() -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.I
     dir
 }
 
-priv fn url_encode_query_val(s: str) -> str {
+pub fn url_encode_query_val(s: str) -> str {
     let out = ""
     let b = std.bytes.of_str(s)
     for i in 0..b.len() {
@@ -120,22 +127,37 @@ priv fn gcp_oidc_header(
     .Some("Authorization: Bearer $tok")
 }
 
-priv fn curl_simple_get(url: str, headers: Vec<str>, timeout_s: u64) -> UpstreamReply
-    needs { std.sys.Process, std.sys.Fs, std.sys.Random }
-{
-    let cfg = "request = \"GET\"\nurl = ${curl_quoted(url)}\n"
+/// Minimal internal curl helper returning status, lowercase headers (incl. `x-goog-generation`), and body.
+/// Used for GCP metadata and GCS bucket persistence calls (zero secrets in CLI args).
+pub fn curl_http_call(
+    method: str,
+    url: str,
+    headers: Vec<str>,
+    body: [u8],
+    timeout_s: u64,
+    max_bytes: u64 = 65536,
+) -> UpstreamReply needs { std.sys.Process, std.sys.Fs, std.sys.Random } {
+    let cfg = "request = ${curl_quoted(method)}\nurl = ${curl_quoted(url)}\n"
     for h in headers {
         cfg.push("header = ${curl_quoted(h)}\n")
     }
     try {
         let dir = temp_dir()?
         defer std.sys.Fs.remove_tree(dir) ?? ()
+        let in_file = "$dir/in"
+        let hdr_file = "$dir/hdr"
         let out_file = "$dir/out"
+        if body.len() > 0 {
+            std.sys.Fs.write(in_file, body.to_vec())?
+            cfg.push("data-binary = \"@$in_file\"\n")
+        } else if method == "POST" || method == "PUT" {
+            cfg.push("data-binary = \"\"\n")
+        }
         let proto = if url.starts_with("https:") { "=https" } else { "=http" }
         let cmd = std.sys.argv_command([
             "curl", "-sS", "--globoff", "--noproxy", "*", "--max-redirs", "0",
-            "--max-time", "$timeout_s", "--max-filesize", "65536",
-            "--proto", proto, "-o", out_file.clone(), "-w", "%{http_code}", "-K", "-",
+            "--max-time", "$timeout_s", "--max-filesize", "$max_bytes",
+            "--proto", proto, "-D", hdr_file.clone(), "-o", out_file.clone(), "-w", "%{http_code}", "-K", "-",
         ])
         std.sys.timeout(mut cmd, (timeout_s + 3) * 1_000_000_000)
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
@@ -145,9 +167,38 @@ priv fn curl_simple_get(url: str, headers: Vec<str>, timeout_s: u64) -> Upstream
             return UpstreamReply {}
         }
         let status = std.num.parse_u64(res.stdout.trim()) ?? 0
-        let body = if std.sys.Fs.exists(out_file)? { std.sys.Fs.read(out_file)? } else { [] }
-        UpstreamReply { status, headers: [], body: move body, wire_bytes: 0 }
+        let resp_body = if std.sys.Fs.exists(out_file)? { std.sys.Fs.read(out_file)? } else { [] }
+        let raw_hdrs = if std.sys.Fs.exists(hdr_file)? {
+            std.text.from_utf8_lossy(std.sys.Fs.read_regular_bounded(hdr_file, MAX_HEADER_DUMP_BYTES)?.view_of())
+        } else {
+            ""
+        }
+        let lines = raw_hdrs.lines()
+        let start: u64 = 0
+        for i in 0..lines.len() {
+            if lines[i].trim().starts_with("HTTP/") {
+                start = i + 1
+            }
+        }
+        let parsed_hdrs: Vec<(str, str)> = []
+        for i in start..lines.len() {
+            let trimmed = lines[i].trim()
+            let parts = trimmed.splitn(":", 2)
+            if parts.len() == 2 {
+                let k = std.text.ascii_lower_str(parts[0].trim())
+                if k == "x-goog-generation" || k == "content-type" {
+                    parsed_hdrs.push((move k, parts[1].trim()))
+                }
+            }
+        }
+        UpstreamReply { status, headers: move parsed_hdrs, body: move resp_body, wire_bytes: 0 }
     } catch { std.sys.IoError { .. } => UpstreamReply {} }
+}
+
+priv fn curl_simple_get(url: str, headers: Vec<str>, timeout_s: u64) -> UpstreamReply
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random }
+{
+    curl_http_call("GET", url, headers, [], timeout_s)
 }
 
 /// Parses safe response headers from curl's `-D` header dump (uses only the final HTTP response block).
@@ -278,7 +329,9 @@ pub fn forward_request(
         } else {
             cfg.max_response_bytes
         }
-        let effective_max = if max_from_res < cfg.max_response_bytes {
+        let effective_max = if cfg.max_response_bytes > 0 && cfg.max_response_bytes < max_from_res {
+            cfg.max_response_bytes
+        } else if max_from_res > 0 {
             max_from_res
         } else {
             cfg.max_response_bytes
@@ -295,13 +348,25 @@ pub fn forward_request(
         let sent = try { child.write_all(curl_cfg)?; true } catch { std.sys.IoError { .. } => false }
         let res = std.sys.IoChild.close(move child)?
         if !sent || !(res.status == std.sys.Exit.Code { code: 0 }) {
-            // Charge aborted/oversized transfer bytes against daily egress cap.
-            let partial = if !is_head && (std.sys.Fs.exists(out_file) catch { std.sys.IoError { .. } => false }) {
-                (std.sys.Fs.read(out_file) catch { std.sys.IoError { .. } => [] }).len()
+            // Charge aborted/oversized transfers conservatively (use lstat instead of reading file into RAM;
+            // on CURLE_FILESIZE_EXCEEDED (exit 63) charge at least effective_max so aborted big replies
+            // cannot repeatedly wake upstream for 281 bytes each).
+            let partial: u64 = if !is_head {
+                let st_res = try std.sys.Fs.lstat(out_file)
+                match st_res {
+                    .Ok(info) => info.len
+                    .Err(_) => 0
+                }
             } else {
                 0
             }
-            let charged = if partial > 0 { partial } else { GFE_HEADER_OVERHEAD_BYTES + 25 }
+            let is_filesize_abort = res.status == std.sys.Exit.Code { code: 63 }
+            let base_bytes = if is_filesize_abort && effective_max > partial {
+                effective_max
+            } else {
+                partial
+            }
+            let charged = sat_add_u64(base_bytes, GFE_HEADER_OVERHEAD_BYTES + 25)
             return UpstreamReply {
                 status: 502,
                 headers: [],
@@ -313,19 +378,45 @@ pub fn forward_request(
         if status == 0 {
             return UpstreamReply { status: 502, headers: [], body: std.bytes.of_str("Upstream did not respond."), wire_bytes: GFE_HEADER_OVERHEAD_BYTES + 25 }
         }
-        let raw_hdr_bytes = if std.sys.Fs.exists(hdr_file)? { std.sys.Fs.read(hdr_file)? } else { [] }
-        if raw_hdr_bytes.len() > MAX_HEADER_DUMP_BYTES {
-            return UpstreamReply {
-                status: 502,
-                headers: [],
-                body: std.bytes.of_str("Upstream headers exceeded limit."),
-                wire_bytes: raw_hdr_bytes.len() + GFE_HEADER_OVERHEAD_BYTES,
+        // Bounded header read: never read an arbitrarily huge upstream header dump into RAM,
+        // and enforce the same header budget that was reserved against MAX_EGRESS_BYTES_PER_DAY.
+        let hdr_cap = if cfg.max_header_bytes == 0 || cfg.max_header_bytes > MAX_HEADER_DUMP_BYTES {
+            MAX_HEADER_DUMP_BYTES
+        } else {
+            cfg.max_header_bytes
+        }
+        let raw_hdr_bytes: Vec<u8> = if std.sys.Fs.exists(hdr_file)? {
+            let hdr_info = std.sys.Fs.lstat(hdr_file)?
+            if hdr_info.len > hdr_cap {
+                let out_len: u64 = if !is_head && std.sys.Fs.exists(out_file)? {
+                    match try std.sys.Fs.lstat(out_file) {
+                        .Ok(info) => info.len
+                        .Err(_) => 0
+                    }
+                } else {
+                    0
+                }
+                return UpstreamReply {
+                    status: 502,
+                    headers: [],
+                    body: std.bytes.of_str("Upstream headers exceeded limit."),
+                    wire_bytes: sat_add_u64(sat_add_u64(hdr_info.len, out_len), GFE_HEADER_OVERHEAD_BYTES),
+                }
             }
+            std.sys.Fs.read_regular_bounded(hdr_file, hdr_cap)?.view_of().to_vec()
+        } else {
+            []
         }
         let raw_hdrs = std.text.from_utf8_lossy(raw_hdr_bytes)
         let resp_body = if !is_head && std.sys.Fs.exists(out_file)? { std.sys.Fs.read(out_file)? } else { [] }
         let parsed_hdrs = parse_response_headers(raw_hdrs, cfg.upstream_url)
-        let wire = resp_body.len() + estimate_header_bytes(parsed_hdrs)
+        let hdr_est = estimate_header_bytes(parsed_hdrs)
+        let hdr_charged = if raw_hdr_bytes.len() + GFE_HEADER_OVERHEAD_BYTES > hdr_est {
+            sat_add_u64(raw_hdr_bytes.len(), GFE_HEADER_OVERHEAD_BYTES)
+        } else {
+            hdr_est
+        }
+        let wire = sat_add_u64(resp_body.len(), hdr_charged)
         UpstreamReply {
             status,
             headers: move parsed_hdrs,

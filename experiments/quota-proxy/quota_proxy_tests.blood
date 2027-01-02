@@ -32,10 +32,10 @@ test "daily_request_cap_blocks_before_upstream_and_resets_at_utc_midnight" {
     assert(st.blocked_today == 0)
 }
 
-test "daily_egress_cap_reserves_full_max_reply_to_stop_concurrent_bursts" {
+test "daily_egress_cap_reserves_full_max_reply_zero_overshoot_and_zero_502_near_cap" {
     let t: u64 = 1_800_000_100
-    // Exact scenario from review: 5 MB cap with 4 MiB max reply and 40 concurrent requests.
-    // Only 1 request (4.22 MB reserved) may be in flight at once; 39 are refused immediately.
+    // Exact scenario from PR #137 review: 5 MB cap with 4 MiB max reply and 40 concurrent requests.
+    // Only 1 request (4.22 MB reserved) fits inside 5 MB; all 39 concurrent requests get 429 immediately!
     let reserve: u64 = 4_194_304 + MAX_HEADER_DUMP_BYTES + GFE_HEADER_OVERHEAD_BYTES
     let cfg = QuotaConfig {
         max_requests_per_day: 1000,
@@ -46,40 +46,31 @@ test "daily_egress_cap_reserves_full_max_reply_to_stop_concurrent_bursts" {
     }
     let st = QuotaState.new(t)
 
-    // 40 concurrent requests arrive: req #1 reserves 4.22 MB, req #2 reserves the remaining ~0.77 MB
-    // (and curl --max-filesize is clamped to its reservation), and reqs #3..#40 are blocked immediately.
-    // Total reserved across ALL 40 concurrent requests NEVER exceeds the 5,000,000 B cap!
     let allowed: u64 = 0
     let blocked: u64 = 0
-    let total_reserved: u64 = 0
     for _ in 0..40 {
         match check_and_reserve(mut st, cfg, "198.51.100.8", 0, t) {
-            .Allow { reserved_egress } => {
-                allowed += 1
-                total_reserved += reserved_egress
-            }
+            .Allow { .. } => { allowed += 1 }
             .DailyEgressCap { .. } => { blocked += 1 }
             _ => assert(false)
         }
     }
-    assert(allowed == 2)
-    assert(blocked == 38)
-    assert(total_reserved == 5_000_000)
-    assert(st.egress_in_flight == 5_000_000)
+    assert(allowed == 1)
+    assert(blocked == 39)
+    assert(st.egress_in_flight == reserve)
 
-    // Once both finish with 50 KiB each, unused reservation is refunded and subsequent requests proceed.
+    // After finishing with 50 KiB, unused reservation is refunded and subsequent requests proceed.
     finish_egress(mut st, reserve, 51_200, t + 1)
-    finish_egress(mut st, 5_000_000 - reserve, 51_200, t + 1)
     assert(st.egress_in_flight == 0)
-    assert(st.egress_bytes_today == 102_400)
+    assert(st.egress_bytes_today == 51_200)
     assert(check_and_reserve(mut st, cfg, "198.51.100.8", 0, t + 2) is .Allow { .. })
 
-    // Once actual usage reaches 5,000,000 B, next request is blocked immediately.
-    finish_egress(mut st, reserve, 4_897_600, t + 3)
+    // Once actual usage leaves less than worst_reply (<4.22 MB), next request gets clean 429 (never wakes upstream for 502).
+    finish_egress(mut st, reserve, 4_000_000, t + 3)
     assert(check_and_reserve(mut st, cfg, "198.51.100.8", 0, t + 4) is .DailyEgressCap { .. })
 }
 
-test "per_ip_rate_limit_ipv6_slash64_and_overflow_isolation" {
+test "per_ip_rate_limit_ipv6_compressed_slash64_and_rollback" {
     let t: u64 = 1_800_000_000
     let cfg = QuotaConfig {
         max_requests_per_day: 10_000,
@@ -91,22 +82,30 @@ test "per_ip_rate_limit_ipv6_slash64_and_overflow_isolation" {
     }
     let st = QuotaState.new(t)
 
-    // Two distinct hosts in the same IPv6 /64 share one rate-limit bucket.
-    assert(check_and_reserve(mut st, cfg, "2001:db8:1234:5678::1", 0, t) is .Allow { .. })
-    assert(check_and_reserve(mut st, cfg, "2001:db8:1234:5678::9999", 0, t + 1) is .Allow { .. })
-    assert(check_and_reserve(mut st, cfg, "2001:db8:1234:5678::abcd", 0, t + 2) is .RateLimited { .. })
+    // Compressed IPv6 addresses in the same /64 MUST share one rate-limit bucket!
+    assert(normalize_ip_key("2001:db8::1") == "2001:db8:0:0::/64")
+    assert(normalize_ip_key("2001:0db8:0000:0000::9999") == "2001:db8:0:0::/64")
+    assert(normalize_ip_key("::ffff:192.0.2.5") == "192.0.2.5")
 
-    // Distinct IPv4 gets slot #2.
+    assert(check_and_reserve(mut st, cfg, "2001:db8::1", 0, t) is .Allow { .. })
+    assert(check_and_reserve(mut st, cfg, "2001:db8::2", 0, t + 1) is .Allow { .. })
+    assert(check_and_reserve(mut st, cfg, "2001:db8::3", 0, t + 2) is .RateLimited { .. })
+
+    // Rollback on transient store failure must restore BOTH request count and IP slot!
+    let res = check_and_reserve(mut st, cfg, "192.0.2.2", 0, t + 2)
+    match res {
+        .Allow { reserved_egress, ip_key, used_overflow } => {
+            rollback_reservation(mut st, reserved_egress, ip_key, used_overflow)
+        }
+        _ => assert(false)
+    }
+    assert(st.ip_counts.lookup("192.0.2.2") is .None)
     assert(check_and_reserve(mut st, cfg, "192.0.2.2", 0, t + 2) is .Allow { .. })
-
-    // Beyond max_tracked_ips, new spoofed IPs share dedicated overflow_count (not map key).
-    assert(check_and_reserve(mut st, cfg, "192.0.2.3", 0, t + 3) is .Allow { .. })
-    assert(check_and_reserve(mut st, cfg, "192.0.2.4", 0, t + 3) is .Allow { .. })
-    assert(check_and_reserve(mut st, cfg, "192.0.2.5", 0, t + 3) is .RateLimited { .. })
-    assert(st.ip_counts.len() == 2)
+    assert(check_and_reserve(mut st, cfg, "192.0.2.2", 0, t + 2) is .Allow { .. })
+    assert(check_and_reserve(mut st, cfg, "192.0.2.2", 0, t + 2) is .RateLimited { .. })
 
     // Next minute resets IP window cleanly.
-    assert(check_and_reserve(mut st, cfg, "192.0.2.5", 0, t + 65) is .Allow { .. })
+    assert(check_and_reserve(mut st, cfg, "192.0.2.2", 0, t + 65) is .Allow { .. })
 }
 
 test "body_size_limit_returns_body_too_large_without_consuming_request" {
@@ -119,7 +118,6 @@ test "body_size_limit_returns_body_too_large_without_consuming_request" {
 }
 
 test "client_ip_uses_last_xff_header_rightmost_entry" {
-    // Spoofed first X-Forwarded-For header line MUST be ignored in favor of the last line appended by GFE.
     let raw = "Host: app.example\r\nX-Forwarded-For: 192.0.2.9\r\nX-Forwarded-For: 198.51.100.1, 203.0.113.9\r\n"
     assert(client_ip_from_raw_headers(raw, true) == "203.0.113.9")
     assert(client_ip_from_raw_headers("X-Forwarded-For: 192.0.2.9\r\n", false) == "loopback")
@@ -132,7 +130,7 @@ test "client_ip_uses_last_xff_header_rightmost_entry" {
 test "header_filtering_rewrites_location_and_strips_cookie_domain" {
     assert(is_blocked_req_header("authorization"))
     assert(is_blocked_req_header("host"))
-    assert(is_blocked_req_header("transfer-encoding"))
+    assert(is_blocked_req_header("accept-encoding"))
     assert(is_blocked_req_header("x-quota-admin"))
     assert(!is_blocked_req_header("stripe-signature"))
     assert(!is_blocked_req_header("x-lovablood"))
@@ -146,23 +144,101 @@ test "header_filtering_rewrites_location_and_strips_cookie_domain" {
 }
 
 test "jwt_exp_parser_decodes_base64url_and_rejects_malformed" {
-    // base64url({"exp":1900000000}) = eyJleHAiOjE5MDAwMDAwMDB9
     let fake_jwt = "eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjE5MDAwMDAwMDB9.sig"
     assert(jwt_exp_from_token(fake_jwt) == 1_900_000_000)
     assert(jwt_exp_from_token("not-a-jwt") == 0)
     assert(jwt_exp_from_token("a.b.c\nHeader: evil") == 0)
 }
 
-test "path_traversal_and_token_validation" {
+test "path_prefix_and_token_validation" {
     assert(is_safe_path_and_query("/", ""))
     assert(is_safe_path_and_query("/_data/list", "a=1&b=2"))
-    assert(!is_safe_path_and_query("no-leading-slash", ""))
+    assert(!is_safe_path_and_query("//_quota", ""))
     assert(!is_safe_path_and_query("/a/../secret", ""))
     assert(!is_safe_path_and_query("/a/%2e%2e/secret", ""))
+    assert(!is_safe_path_and_query("/..;/secret", ""))
+    assert(!is_safe_path_and_query("/%252e%252e/secret", ""))
     assert(!is_safe_path_and_query("/bad\r\nheader", ""))
-    assert(!is_safe_path_and_query("/ok", "bad query"))
+
+    assert(is_valid_quota_prefix(""))
+    assert(is_valid_quota_prefix("notes-demo"))
+    assert(!is_valid_quota_prefix("../escape"))
+    assert(!is_valid_quota_prefix("a/b"))
+    assert(!is_valid_quota_prefix("-bad"))
 
     assert(token_matches("super-secret-token", "super-secret-token"))
     assert(!token_matches("super-secret-tokeN", "super-secret-token"))
     assert(!token_matches("", ""))
+}
+
+test "write_once_delta_ledger_strict_decode_and_saturating_sum" {
+    // Empty object `{}` or missing required fields MUST be rejected (no silent reset to 0).
+    assert(decode_delta_strict("{}") is .None)
+    assert(decode_delta_strict("{\"foo\":\"bar\"}") is .None)
+    assert(decode_delta_strict("{\"v\":2,\"day_index\":1,\"delta_requests\":1,\"delta_egress\":0,\"delta_blocked\":0}") is .None)
+
+    let now_s: u64 = 1_800_000_200
+    let day = now_s / 86400
+    let st = QuotaState.new(now_s)
+    // Two independent gateways write immutable deltas -> exact sum, zero lost updates, saturating on overflow.
+    let d1 = DeltaEntry { v: 1, day_index: day, delta_requests: 10, delta_egress: 5000, delta_blocked: 1 }
+    let d2 = DeltaEntry { v: 1, day_index: day, delta_requests: 7, delta_egress: 3000, delta_blocked: 2 }
+    fold_delta_into_state(mut st, d1, now_s)
+    fold_delta_into_state(mut st, d2, now_s)
+    assert(st.requests_today == 17)
+    assert(st.egress_bytes_today == 8000)
+    assert(st.blocked_today == 3)
+
+    // Overflow saturates instead of trapping.
+    let d_max = DeltaEntry { v: 1, day_index: day, delta_requests: 1, delta_egress: std.u64.MAX, delta_blocked: 0 }
+    fold_delta_into_state(mut st, d_max, now_s)
+    assert(st.egress_bytes_today == std.u64.MAX)
+
+    // Cross-midnight race: once state rolls to day+1, stale day deltas MUST be ignored and pending_* cleared.
+    let next_day_s = now_s + 86_400
+    st.pending_requests = 4
+    st.pending_egress = 999
+    fold_delta_into_state(mut st, d1, next_day_s)
+    assert(st.day_index == day + 1)
+    assert(st.requests_today == 0)
+    assert(st.egress_bytes_today == 0)
+    assert(st.pending_requests == 0)
+    assert(st.pending_egress == 0)
+}
+
+test "folder_delta_ledger_survives_restart_merges_two_gateways_and_rejects_corrupt" {
+    provide { std.sys.Host } {
+        let rnd = std.enc.hex_str(std.sys.Random.bytes(6)?)
+        let dir = "/tmp/qproxy-ledger-test-$rnd"
+        defer std.sys.Fs.remove_tree(dir) ?? ()
+        std.sys.Fs.make_dir_all(dir)?
+
+        let now_s: u64 = 1_800_000_300
+        let day = now_s / 86400
+        let kind = StoreKind.Folder { dir: dir.clone(), prefix: "demo" }
+        let tok = std.sync.Shared.new_mutex<GcsTokenCache>(GcsTokenCache {})
+        defer std.sync.Shared.release_mutex(move tok)
+
+        // Gateway A writes 6 reqs + 1200 B; Gateway B writes 4 reqs + 800 B independently.
+        let e_a = DeltaEntry { v: 1, day_index: day, delta_requests: 6, delta_egress: 1200, delta_blocked: 0 }
+        let e_b = DeltaEntry { v: 1, day_index: day, delta_requests: 4, delta_egress: 800, delta_blocked: 1 }
+        let n_a = make_delta_name("demo", day, utc_now_ms(), 1)
+        let n_b = make_delta_name("demo", day, utc_now_ms(), 2)
+        assert(store_write_delta_named(kind, tok, n_a, e_a))
+        assert(store_write_delta_named(kind, tok, n_b, e_b))
+
+        // Fresh gateway C loads BOTH deltas -> exact sum 10 reqs, 2000 B, 1 blocked!
+        let st_c = QuotaState.new(now_s + 5)
+        let led_c = LedgerState.new(day, now_s + 5)
+        store_sync_today(kind, tok, mut led_c, mut st_c, now_s + 5)?
+        assert(st_c.requests_today == 10)
+        assert(st_c.egress_bytes_today == 2000)
+        assert(st_c.blocked_today == 1)
+
+        // Corrupt delta file fails closed on startup.
+        std.sys.Fs.write_atomic("$dir/demo-quota-$day-corrupt.json", std.bytes.of_str("{}"))?
+        let st_d = QuotaState.new(now_s + 10)
+        let led_d = LedgerState.new(day, now_s + 10)
+        assert((try store_sync_today(kind, tok, mut led_d, mut st_d, now_s + 10)) is .Err(_))
+    }
 }
