@@ -4,10 +4,30 @@ A ten-second launch film for [Tip splitter](../../examples/tip-splitter).
 A receipt slides in. Each line reveals a little more of the app, from the
 $84.50 bill to the $50.70 each person owes, including a 20% tip.
 
+## Build Bloodyframes once
+
+Install [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30),
+Clang and FFmpeg with libx264 and ffprobe. From a scratch directory outside
+Lovablood, run these commands in a macOS or Linux shell. The clone and
+dependency update need network access. The build and render can run offline.
+
+```sh
+git clone https://github.com/tuancookiez-hub/bloodyframes.git
+cd bloodyframes
+git checkout --detach ed49e30a2431088b1d90cc3a257216229cc023f9
+sed -i.bak 's/toolchain: "0.0.28"/toolchain: "0.0.30"/' package.blood
+blood pkg update
+blood build -o bf
+export PATH="$PWD:$PATH"
+```
+
+This revision of [Bloodyframes](https://github.com/tuancookiez-hub/bloodyframes/tree/ed49e30a2431088b1d90cc3a257216229cc023f9)
+pins Blood 0.0.28. The edit aligns the renderer with Lovablood’s compiler.
+
 ## Render offline
 
-From this directory, with `bf`, `blood`, Clang, FFmpeg (libx264) and ffprobe
-on your PATH and Arial available locally, run
+In the same shell, return to Lovablood’s `experiments/launch-video`
+directory and run
 
 ```sh
 sh render.sh
@@ -21,23 +41,16 @@ movie aside first. The checks require 1920×1080, 30 fps, 300 frames, exactly
 budget for this experiment. Rendering needs no network, API key or running
 Lovablood server. The movie is ignored by Git.
 
-## What worked on macOS
+## Render notes
 
-- Apple Silicon, macOS 27.3, Apple Clang 21.0.0, FFmpeg and ffprobe 9.1.
-  With network access denied, the command took 3.77 seconds including
-  inspection and verification. The render itself took 1.28 seconds (599,858 bytes).
-- [Bloodyframes](https://github.com/tuancookiez-hub/bloodyframes/tree/ed49e30a2431088b1d90cc3a257216229cc023f9)
-  0.1.0 with [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30)
-  for both the renderer and the scene. The upstream renderer pins 0.0.28.
-- For the offline build I used a separate Blood workspace with the renderer
-  and the 0.0.30 sources of color, image, svg and xml as local members.
-  I set the toolchain on the workspace, resolved dependencies by member
-  name and omitted examples and test-only dependencies. I built it with
-  `blood build bloodyframes.main -o bf` from the renderer directory.
-  Direct package resolution hit a sandbox restriction on the shared lock
-  directory. The local workspace avoided that path. No app dependencies changed.
-- The first cut switched captions abruptly. The jump check caught that,
-  so the text and focus outlines now fade before each change.
+On Apple Silicon (macOS 27.3, Apple Clang 21.0.0, FFmpeg and ffprobe 9.1),
+the offline command took 5.08 seconds with Arial, including inspection.
+Rendering took 1.22 seconds and produced a 569,995-byte file.
+
+At 177 px, the period in “20% tip.” could disappear behind the receipt
+with DejaVu Sans. Both headline lines now use 160 px. I checked all four
+captions with Arial and with only DejaVu Sans available. In the latter
+case the inspector warns that it substituted DejaVu Sans for Arial.
 
 The original [app screenshot](../../examples/tip-splitter/picture.png) is
 from this repository. The scene reveals it in stages without redrawing the
