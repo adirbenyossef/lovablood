@@ -75,6 +75,8 @@ pub struct Vault {
     pub domains: Vec<Domain> = []
     /// The row in the form, as it is being typed; an empty id is a new row.
     pub form: Option<Row> = .None
+    /// The new row that is on its way, with its screen and table, until the answer is there.
+    pub adding: str = ""
     pub email: str = ""
     /// A password that was just made, and whose it is. It is never shown again.
     pub password: str = ""
@@ -340,6 +342,12 @@ pub fn on_data(mut m: Model, move msg: DataMsg, mut cmds: vein.Cmds<Msg>) {
         .SaveRow => {
             let .Some(r) = m.vault.form.clone() else { return }
             let row = row_json(r) catch { WrongKind { said } => { m.vault.note = said; return } }
+            if r.id.len() == 0 {
+                // A double click or a second Enter comes before the answer, with the same new row.
+                let adding = "${m.asking()} ${m.vault.table} $row"
+                if m.vault.adding == adding { m.vault.note = ""; return }
+                m.vault.adding = adding
+            }
             change(mut m, DataAsk { op: if r.id.len() == 0 { "insert" } else { "update" }, table: m.vault.table.clone(), id: r.id.clone(), row }, mut cmds)
         }
         .Sure(what) => { m.vault.sure = what; cmds.focus_if_lost("delete-now") }
@@ -386,6 +394,7 @@ pub fn on_data(mut m: Model, move msg: DataMsg, mut cmds: vein.Cmds<Msg>) {
         .DropDomain(name) => if !m.at.running { m.vault.sure = ""; ask(mut m, Ask { mode: "undomain", new: name }, mut cmds) }
         .Changed(password, visit) => {
             if visit != m.asking() { return }
+            m.vault.adding = ""
             if !cmds.reply.ok() { m.vault.note = why(cmds.reply); return }
             m.vault.password = if password { (std.json.decode<Made>(cmds.reply.body) ?? Made {}).password } else { "" }
             if password { m.vault.email = "" }
