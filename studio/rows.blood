@@ -1,0 +1,121 @@
+/// The small menu on each project in the sidebar. It works on that project, whether it is open or not.
+namespace studio
+
+@derive(Eq)
+pub enum RowMsg {
+    Menu(str)
+    /// Opens the field for a new name in the project's row.
+    Rename(str)
+    Name(str)
+    Save
+    Saved(str)
+    Stop
+    Duplicate(str)
+    Export(str)
+    Delete(str)
+    /// What the server knows about a project that someone wants to delete without opening it.
+    Checked(str)
+}
+
+pub struct Rows {
+    /// The project that the menu is about.
+    pub of: str = ""
+    pub renaming: str = ""
+    pub name: str = ""
+    pub note: str = ""
+    /// Whose state was asked for before its deletion.
+    pub wants: str = ""
+    /// The project that the question is about, when it isn't the open one.
+    pub gone: Project = Project {}
+    /// The one that is being deleted.
+    pub going: str = ""
+}
+
+const ROW_MENU: str = "row"
+
+priv fn card_of(m: Model, id: str) -> Option<Card> {
+    for p in m.home.projects { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+/// The project that the question before a deletion is about.
+pub fn Model.doomed(m: Model) -> Project { if m.rows.gone.id.len() > 0 { m.rows.gone.clone() } else { m.at.clone() } }
+
+pub fn on_rows(mut m: Model, move msg: RowMsg, mut cmds: vein.Cmds<Msg>) {
+    match msg {
+        .Menu(id) => {
+            m.menu = if m.menu == ROW_MENU && m.rows.of == id { "" } else { ROW_MENU.clone() }
+            m.rows.of = id
+        }
+        .Rename(id) => {
+            m.menu = ""
+            let p = card_of(m, id) ?? return
+            m.rows.renaming = id
+            m.rows.name = p.name.clone()
+            m.rows.note = ""
+            cmds.focus("row-field")
+        }
+        .Name(name) => m.rows.name = name
+        .Save => if m.rows.renaming.len() > 0 && m.rows.name.trim().len() > 0 {
+            cmds.fetch("POST", "/api/p/${m.rows.renaming}/name", m.rows.name.trim(), .Row(.Saved(m.rows.renaming.clone())))
+        }
+        .Saved(id) => {
+            if !cmds.reply.ok() { if m.rows.renaming == id { m.rows.note = why(cmds.reply) }; return }
+            if m.rows.renaming == id { m.rows.renaming = "" }
+            if m.at.id == id { m.visit += 1; refresh(m, mut cmds) }
+            cmds.fetch("GET", "/api/home", "", .HomeLoaded)
+        }
+        .Stop => { m.rows.renaming = ""; m.rows.note = "" }
+        .Duplicate(id) => {
+            m.menu = ""
+            if m.busy { return }
+            m.busy = true
+            m.note = ""
+            cmds.fetch("POST", "/api/p/$id/duplicate", "", .Created)
+        }
+        .Export(id) => { m.menu = ""; cmds.open("/api/p/$id/export") }
+        .Delete(id) => {
+            m.menu = ""
+            if m.at.id == id { on(mut m, .AskDelete(true), mut cmds); return }
+            m.rows.wants = id.clone()
+            cmds.fetch("GET", "/api/p/$id", "", .Row(.Checked(id)))
+        }
+        .Checked(id) => {
+            if m.rows.wants != id { return }
+            m.rows.wants = ""
+            if !cmds.reply.ok() { m.note = why(cmds.reply); return }
+            let p = std.json.decode<Project>(cmds.reply.body) ?? return
+            on(mut m, .AskDelete(true), mut cmds)
+            m.rows.gone = move p
+        }
+    }
+}
+
+/// The button in a project's row, and the field for its name while it gets a new one.
+priv fn row_end(m: Model, p: Card, mut v: vein.View<Msg>) {
+    v.aria("expanded", if m.menu == ROW_MENU && m.rows.of == p.id { "true" } else { "false" })
+    v.press("row-more", "bare row-more", "Options for ${p.name}", .Row(.Menu(p.id.clone()))) { mut v => icon("dots", mut v) }
+    if m.rows.renaming != p.id { return }
+    v.popup("row-name", "row-name", "Rename ${p.name}", .Row(.Stop)) { mut v =>
+        v.form("row-form", "", .Row(.Save)) { mut v =>
+            v.field("row-field", "", "text", "The project's name", m.rows.name, { move s => .Row(.Name(s)) })
+            v.press("row-save", "bare", "Save the name", .Row(.Save)) { mut v => icon("check", mut v) }
+            v.press("row-stop", "bare", "Keep the old name", .Row(.Stop)) { mut v => icon("close", mut v) }
+        }
+    }
+    note_at("row-note", m.rows.note, mut v)
+}
+
+/// Drawn outside the sidebar, which would cut it off.
+priv fn row_menu(m: Model, mut v: vein.View<Msg>) {
+    let p = card_of(m, m.rows.of) ?? return
+    v.popup("row-menu", "menu row-menu", p.name, .Menu("")) { mut v =>
+        v.button("row-rename", "menu-item i i-new", "Rename", .Row(.Rename(p.id.clone())))
+        // There is one copy of Lovablood's own source.
+        if !p.lab {
+            v.button("row-duplicate", "menu-item i i-copy", "Duplicate", .Row(.Duplicate(p.id.clone())))
+            v.button("row-export", "menu-item i i-down", "Download the code", .Row(.Export(p.id.clone())))
+        }
+        v.button("row-delete", "menu-item danger i i-trash", "Delete", .Row(.Delete(p.id.clone())))
+    }
+}

@@ -1,7 +1,7 @@
 namespace studio
 
-test "both pages draw, and time reads like a person says it" {
-    for name in ["connectors", "automations"] {
+test "all pages draw, and time reads like a person says it" {
+    for name in ["connectors", "automations", "models"] {
         let m = Model {}
         let c = vein.Cmds.new<Msg>()
         on_page(mut m, .Open(name.clone()), mut c)

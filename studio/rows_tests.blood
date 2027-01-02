@@ -1,0 +1,75 @@
+namespace studio
+
+priv fn two_rows() -> Model {
+    let m = Model { loaded: true }
+    m.home.projects = [Card { id: "one", name: "One" }, Card { id: "two", name: "<b>Two" }, Card { id: "lab", name: "Lovablood", lab: true }]
+    m
+}
+
+priv fn row(mut m: Model, move msg: RowMsg, status: u64, body: str) -> vein.Cmds<Msg> {
+    let c = vein.Cmds.new<Msg>()
+    c.reply = vein.Reply { status, body: body.clone() }
+    on(mut m, .Row(move msg), mut c)
+    c
+}
+
+test "the menu of a row is about that project, and a second press closes it" {
+    let m = two_rows()
+    assert !screen_of(m).contains("row-rename")
+    let _ = row(mut m, .Menu("two"), 200, "")
+    let out = screen_of(m)
+    assert out.contains("row-rename") && out.contains("row-duplicate") && out.contains("row-export") && out.contains("row-delete") && !out.contains("<b>Two")
+    assert row(mut m, .Export("two"), 200, "").wire.any({ w => "${w.a} ${w.b}".contains("/api/p/two/export") }) && m.menu.len() == 0
+    let _ = row(mut m, .Menu("two"), 200, "")
+    let _ = row(mut m, .Menu("lab"), 200, "")
+    let lab = screen_of(m)
+    assert lab.contains("row-rename") && lab.contains("row-delete") && !lab.contains("row-duplicate") && !lab.contains("row-export")
+    let _ = row(mut m, .Menu("lab"), 200, "")
+    assert m.menu.len() == 0
+}
+
+test "a project gets a new name in its row, and a refused one stays to be changed" {
+    let m = two_rows()
+    let _ = row(mut m, .Rename("one"), 200, "")
+    assert m.rows.name == "One" && screen_of(m).contains("row-field")
+    let _ = row(mut m, .Name("  "), 200, "")
+    assert row(mut m, .Save, 200, "").wire.len() == 0
+    let _ = row(mut m, .Name(" Uno "), 200, "")
+    let c = row(mut m, .Save, 200, "")
+    assert c.wire.len() == 1 && c.wire[0].b == "/api/p/one/name" && c.wire[0].c == "Uno"
+    let _ = row(mut m, .Saved("one"), 409, "That name is too long.")
+    assert m.rows.renaming == "one" && screen_of(m).contains("That name is too long.")
+    assert row(mut m, .Saved("one"), 200, "").wire.any({ w => w.b == "/api/home" }) && m.rows.renaming.len() == 0
+}
+
+test "a project that isn't open is looked at before it can be deleted" {
+    let m = two_rows()
+    m.at = Project { id: "one", name: "One" }
+    assert row(mut m, .Delete("two"), 200, "").wire.any({ w => w.b == "/api/p/two" }) && !m.delete_open
+    let _ = row(mut m, .Checked("two"), 200, std.json.encode(Project { id: "two", name: "Two", live: "https://two.example" }))
+    let out = screen_of(m)
+    assert m.delete_open && out.contains("Delete Two?") && out.contains("https://two.example") && out.contains("delete-open") && !out.contains("delete-project")
+    let c = vein.Cmds.new<Msg>()
+    on(mut m, .Delete, mut c)
+    assert c.wire.len() == 0
+
+    let _ = row(mut m, .Delete("two"), 200, "")
+    let _ = row(mut m, .Checked("two"), 200, std.json.encode(Project { id: "two", name: "Two" }))
+    on(mut m, .Delete, mut c)
+    assert c.wire.len() == 1 && c.wire[0].b == "/api/p/two/delete" && c.wire[0].c == "Two" && m.busy
+    // Whoever closes the question meanwhile can go on afterwards.
+    on(mut m, .AskDelete(false), mut c)
+    c.reply = vein.Reply { status: 200, body: "" }
+    on(mut m, .Deleted("two"), mut c)
+    assert !m.busy && !m.delete_open && m.at.id == "one"
+}
+
+test "the open project is deleted from its row as from its own menu" {
+    let m = two_rows()
+    m.at = Project { id: "one", name: "One" }
+    assert row(mut m, .Delete("one"), 200, "").wire.len() == 0 && m.delete_open && m.doomed().id == "one"
+    // An answer that nobody waits for any more asks nothing.
+    m.delete_open = false
+    let _ = row(mut m, .Checked("two"), 200, std.json.encode(Project { id: "two", name: "Two" }))
+    assert !m.delete_open
+}

@@ -148,9 +148,12 @@ try {
     assert.ok(high - low > 100 && all.every((h, i) => !i || (h - all[i - 1]) * way >= -1), `${name}: the box goes back on the way`)
     assert.ok(new Set(all.filter(h => h > low + 5 && h < high - 5)).size > 5, `${name}: the box jumps`)
   })
+  // Without a graphics card the ink behind it takes a third of the frames, and this is about the box.
+  const still = await page.addStyleTag({ content: '.sky { display: none }' })
   await glides('My words'); await holds(ROUGH)
   await shot('5-my-words')
   await glides('Improved'); await holds(BETTER)
+  await still.evaluate(n => n.remove())
   await draft.press('Control+End'); await draft.pressSequentially(' Yes.')
   await press('My words'); await holds(ROUGH)
   await press('Improved'); await holds(BETTER + ' Yes.')

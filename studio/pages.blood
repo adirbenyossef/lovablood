@@ -1,8 +1,8 @@
-/// The Connectors and Automations pages, which belong to the whole studio and not to one project.
+/// The Connectors, Automations and Models pages, which belong to the whole studio and not to one project.
 namespace studio
 
 pub struct Pages {
-    /// The open page: `connectors`, `automations`, or empty for home.
+    /// The open page: `connectors`, `automations`, `models`, or empty for home.
     pub open: str = ""
     pub loaded: bool = false
     pub busy: bool = false
@@ -92,11 +92,18 @@ priv fn ask_automations(mut m: Model, a: AutomationAsk, mut cmds: vein.Cmds<Msg>
 pub fn on_page(mut m: Model, move msg: PageMsg, mut cmds: vein.Cmds<Msg>) {
     match msg {
         .Open(name) => {
+            let begun = if m.at.id.len() == 0 { m.draft.clone() } else { "" }
+            let files = if m.at.id.len() == 0 { m.files.clone() } else { [] }
             on(mut m, .GoHome, mut cmds)
+            m.draft = begun
+            // What is still on its way would never arrive.
+            files.retain({ f => f.done })
+            m.files = files
             m.pages = Pages { open: name.clone() }
             cmds.focus_if_lost("$name-item")
             if m.home.projects.len() > 0 { m.pages.new.project = m.home.projects[0].id.clone() }
-            if name == "connectors" { ask_connectors(mut m, ConnectorAsk { op: "list" }, mut cmds) }
+            if name == "models" { m.pages.loaded = true; fresh_picker(mut m, mut cmds) }
+            else if name == "connectors" { ask_connectors(mut m, ConnectorAsk { op: "list" }, mut cmds) }
             else { ask_automations(mut m, AutomationAsk { op: "list" }, mut cmds); cmds.zone(.Page(.Zone)) }
         }
         .Connectors => {
@@ -310,6 +317,7 @@ pub fn page(m: Model, mut v: vein.View<Msg>) {
             v.el("div", "page-in", "page-in") { mut v =>
                 if !m.pages.loaded { v.text("p", "loading", "hint", "Loading...") }
                 else if m.pages.open == "connectors" { connectors_page(m, mut v) }
+                else if m.pages.open == "models" { models_page(m, mut v) }
                 else { automations_page(m, mut v) }
             }
         }

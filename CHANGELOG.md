@@ -13,7 +13,7 @@ Until this is released, the installer and `lob update` take the newest code.
 - Describe an app and get one that works. Every change passes the compiler, the app's own tests and a build before you see it. If it can't, you keep the last version that worked.
 - After an app works, plain rules read its code and its look for what careless work leaves behind: text that is hard to read, controls that do nothing, copied code, purple gradients. What they find goes back to the model, twice at most, and you keep the working version in the meantime. If you want one of these, say so and it stays.
 - Start with a few words and press the wand in the box. The model you chose turns them into a full request, for you to read and change before anything is built. In a project it is in the + and does the same for a change. While it writes, the box shows where the text will be. Your own words stay one press away.
-- Choose the model from its name in the box, or from Models beside the sidebar. Both show only what you have connected, with the models that each provider lists now, a search over all of them, and how hard the model thinks where it can be set.
+- Choose the model from its name in the box, or on the page Models. Both show only what you have connected, with the models that each provider lists now, a search over all of them, and how hard the model thinks where it can be set.
 - Ten small moves to try and to ask for, such as holding a button to delete, as a finished app on the first page.
 - Use Claude Code with your own sign-in, an API key, or a model on your own computer.
 - A model in Ollama is checked before it starts. If it is missing, can't use tools or can read too little at once, Lovablood says what to change.
@@ -26,7 +26,8 @@ Until this is released, the installer and `lob update` take the newest code.
 - The conversation slides away and back when you hide or show it, and its button stays where it is.
 - Preview, Code and More cross over smoothly, and a press beside Share or Publish closes it.
 - A reload brings you straight back into the project you had open. At home, your projects are there at once, without the examples flashing by.
-- Your projects are always one click away, in a rail on the left. Point at it and it opens, with the conversation moving aside, or keep it open with the button.
+- Ink moves slowly behind the first page, in the light and the dark look. It stands still if your computer asks for less motion.
+- Your projects are always one click away, in a rail on the left. Point at it and it opens, with the conversation moving aside, or keep it open with the button. The dots beside a project rename, duplicate, download or delete it, without opening it first.
 - Point at something in the preview with Veintap, drag over several things, or comment on one after the other. The AI gets the file, line and function that drew them, and what goes along stays in sight until you send or remove it. Change a text, or the colors, size and spacing of one element, in place without AI. Or work in the Code view, which can search inside files.
 
 **What an app can have**

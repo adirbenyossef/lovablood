@@ -146,6 +146,7 @@ pub enum Msg {
     Queue(QueueMsg)
     Cloud(CloudMsg)
     Models(ModelsMsg)
+    Row(RowMsg)
     Turn
     Reload
     Pick(str)
@@ -234,6 +235,7 @@ pub struct Model {
     pub changes_of: str = ""
     pub publish_open: bool = false
     pub leaving: Leaving = Leaving {}
+    pub rows: Rows = Rows {}
     pub share_open: bool = false
     /// The window that is fading away, `share` or `publish`.
     pub closing: str = ""
@@ -348,8 +350,8 @@ pub fn Model.can_repeat(m: Model) -> bool {
 /// Whether the published app opens only for the person.
 pub fn Model.is_private(m: Model) -> bool { m.at.live.len() > 0 && m.at.opens_with.len() > 0 }
 
-/// Whether the open project can be deleted now. The server decides again.
-pub fn Model.can_delete(m: Model) -> bool { m.at.id.len() > 0 && !m.at.running && m.at.live.len() == 0 && !m.at.timer_left }
+/// Whether the project that the question is about can be deleted now. The server decides again.
+pub fn Model.can_delete(m: Model) -> bool { let p = m.doomed(); p.id.len() > 0 && !p.running && p.live.len() == 0 && !p.timer_left }
 
 /// The oldest question that nobody has answered or skipped.
 pub fn Model.open_question(m: Model) -> Option<Question> {
@@ -413,6 +415,7 @@ priv fn open_project(mut m: Model, id: str, mut cmds: vein.Cmds<Msg>) {
     m.pages = Pages {}
     m.bench = Bench {}
     m.renaming = false
+    m.rows = Rows {}
     m.delete_open = false
     m.git_open = false
     m.getting = false
@@ -647,6 +650,7 @@ pub fn on(mut m: Model, move msg: Msg, mut cmds: vein.Cmds<Msg>) {
             }
             // Someone was faster than the list of providers.
             if first && (m.menu == IN_BOX || m.menu == ASIDE) { let place = m.menu.clone(); open_models(mut m, place, mut cmds) }
+            if first && m.pages.open == "models" { fresh_picker(mut m, mut cmds) }
             if !m.signin.known { cmds.fetch("GET", "/api/claude", "", .SignInLoaded) }
         }
         .Watch => if m.at.id.len() == 0 { cmds.fetch("GET", "/api/opening", "", .Watched) } else { cmds.after(WATCH_MS, .Watch) }
@@ -676,9 +680,9 @@ pub fn on(mut m: Model, move msg: Msg, mut cmds: vein.Cmds<Msg>) {
             m.visit += 1
             m.at = Project {}
             m.aloud = Aloud {}
-            m.draft = ""
+            // Whoever comes back from a page finds the request as it was.
+            if m.pages.open.len() == 0 { m.draft = ""; m.files.clear() }
             end_improving(mut m)
-            m.files.clear()
             m.note = ""
             m.busy = false
             m.git_open = false
@@ -687,6 +691,7 @@ pub fn on(mut m: Model, move msg: Msg, mut cmds: vein.Cmds<Msg>) {
             m.menu = ""
             m.shelf = false
             m.browse = false
+            m.rows = Rows {}
             m.delete_open = false
             m.pages = Pages {}
             m.github = Github {}
@@ -898,17 +903,27 @@ pub fn on(mut m: Model, move msg: Msg, mut cmds: vein.Cmds<Msg>) {
             m.note = ""
             cmds.fetch("POST", "/api/p/${m.at.id}/duplicate", "", .Created)
         }
-        .AskDelete(open) => { m.delete_open = open; m.delete_note = ""; m.leaving = Leaving {}; m.menu = "" }
+        .AskDelete(open) => { m.delete_open = open; m.delete_note = ""; m.leaving = Leaving {}; m.menu = ""; m.rows.gone = Project {} }
         .Delete => {
             if m.busy || !m.can_delete() { return }
             m.busy = true
             m.delete_note = ""
-            cmds.fetch("POST", "/api/p/${m.at.id}/delete", m.at.name, .Deleted(m.at.id.clone()))
+            let p = m.doomed()
+            m.rows.going = m.rows.gone.id.clone()
+            cmds.fetch("POST", "/api/p/${p.id}/delete", p.name, .Deleted(p.id.clone()))
         }
         .Deleted(id) => {
             let failed = !cmds.reply.ok()
             let text = if failed { why(cmds.reply) } else { cmds.reply.body.clone() }
-            if m.at.id == id {
+            if m.rows.going == id {
+                m.busy = false
+                m.rows.going = ""
+                let asking = m.delete_open && m.rows.gone.id == id
+                if failed { if asking { m.delete_note = text } else { m.note = text }; return }
+                if asking { m.delete_open = false; m.rows.gone = Project {} }
+                cmds.focus_if_lost("new")
+                cmds.fetch("GET", "/api/home", "", .HomeLoaded)
+            } else if m.at.id == id {
                 m.busy = false
                 if failed { m.delete_note = text; return }
                 on(mut m, .GoHome, mut cmds)
@@ -1079,6 +1094,7 @@ pub fn on(mut m: Model, move msg: Msg, mut cmds: vein.Cmds<Msg>) {
         .Search(what) => on_search(mut m, move what, mut cmds)
         .Improve(what) => on_improve(mut m, move what, mut cmds)
         .Models(what) => on_models(mut m, move what, mut cmds)
+        .Row(what) => on_rows(mut m, move what, mut cmds)
         .Turn => m.width = match m.width { .Desktop => .Tablet, .Tablet => .Phone, .Phone => .Desktop }
         .Reload => { m.reloads += 1; m.crash = "" }
         .Pick(label) => { m.choice = label; m.choice_for = if m.open_question() is .Some(q) { q.id.clone() } else { "" }; m.own_answer = "" }

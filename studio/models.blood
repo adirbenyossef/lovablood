@@ -158,12 +158,19 @@ pub fn Model.rows(m: Model) -> Vec<Choosable> {
 
 /// Opens the picker because something needs a model: above the box if it is on screen.
 pub fn ask_for_model(mut m: Model, mut cmds: vein.Cmds<Msg>) {
+    // Without a project there is a page for it. In one, a window comes over it, so that nobody has to leave.
     let in_sight = m.pages.open.len() == 0 && if m.at.id.len() == 0 { !m.browse } else { !m.talk_hidden || m.only_talk() }
+    if !in_sight && m.at.id.len() == 0 { on_page(mut m, .Open("models"), mut cmds); return }
     open_models(mut m, if in_sight { IN_BOX } else { ASIDE }, mut cmds)
 }
 
 pub fn open_models(mut m: Model, place: str, mut cmds: vein.Cmds<Msg>) {
     m.menu = place.clone()
+    fresh_picker(mut m, mut cmds)
+}
+
+/// Begins at the chosen provider, with nothing typed.
+priv fn fresh_picker(mut m: Model, mut cmds: vein.Cmds<Msg>) {
     m.picker.at = m.source.clone()
     if !m.shows_models() {
         m.picker.at = ""
@@ -281,41 +288,53 @@ priv fn picker(m: Model, aside: bool, mut v: vein.View<Msg>) {
                 v.press("picker-close", "bare", "Close", .Menu("")) { mut v => icon("close", mut v) }
             }
         }
-        v.el("div", "picker-top", "picker-top") { mut v =>
-            v.form("picker-search", "picker-search i i-search", .Models(.Enter)) { mut v =>
-                v.field("picker-find", "", "search", "Search models and providers", m.picker.find, { move s => .Models(.Find(s)) })
-            }
-            v.press("picker-again", if m.picker.waiting.len() > 0 { "bare turning" } else { "bare" }, "Look for new models", .Models(.Again)) { mut v => icon("reload", mut v) }
-        }
-        v.el("div", "picker-body", "picker-body") { mut v =>
-            v.aria("role", "group")
-            v.aria("label", "Providers")
-            v.el("div", "makers", "makers") { mut v =>
-                for s in m.home.sources {
-                    if !m.registered(s) { continue }
-                    let here = s.id == m.picker.at && m.picker.find.trim().len() == 0
-                    v.aria("pressed", if here { "true" } else { "false" })
-                    v.press("source-${s.id}", if here { "on" } else { "" }, s.label, .Models(.At(s.id.clone()))) { mut v =>
-                        icon(mark_of(s.id), mut v)
-                        if aside {
-                            v.text("span", "name", "called", s.label)
-                            if s.id == m.source && m.can_build() { v.trusted("<i class=\"used\" aria-hidden=\"true\"></i>") }
-                        }
-                    }
-                }
-                if aside && m.home.sources.any({ s => !m.registered(s) }) {
-                    let adding = !m.shows_models() && m.picker.find.trim().len() == 0
-                    v.aria("pressed", if adding { "true" } else { "false" })
-                    v.press("source-add", if adding { "on add" } else { "add" }, "Connect another", .Models(.At(""))) { mut v =>
-                        icon("plus", mut v)
-                        v.text("span", "name", "called", "Connect another")
-                    }
-                }
-            }
-            v.el("div", "offers", "offers") { mut v => offers(m, aside, mut v) }
-        }
-        if m.can_build() && m.effort().len() > 0 { effort_row(m, mut v) }
+        choosing(m, aside, mut v)
     }
+}
+
+/// The page that the sidebar opens.
+priv fn models_page(m: Model, mut v: vein.View<Msg>) {
+    v.text("h1", "h", "", "Models")
+    v.text("p", "about", "hint", "Choose who writes the code. Your choice counts for the next request, in every project.")
+    v.el("div", "models-in", "models-in aside") { mut v => choosing(m, true, mut v) }
+}
+
+/// The search, the providers with their models, and the effort. It is the same in the box, the window and the page.
+priv fn choosing(m: Model, aside: bool, mut v: vein.View<Msg>) {
+    v.el("div", "picker-top", "picker-top") { mut v =>
+        v.form("picker-search", "picker-search i i-search", .Models(.Enter)) { mut v =>
+            v.field("picker-find", "", "search", "Search models and providers", m.picker.find, { move s => .Models(.Find(s)) })
+        }
+        v.press("picker-again", if m.picker.waiting.len() > 0 { "bare turning" } else { "bare" }, "Look for new models", .Models(.Again)) { mut v => icon("reload", mut v) }
+    }
+    v.el("div", "picker-body", "picker-body") { mut v =>
+        v.aria("role", "group")
+        v.aria("label", "Providers")
+        v.el("div", "makers", "makers") { mut v =>
+            for s in m.home.sources {
+                if !m.registered(s) { continue }
+                let here = s.id == m.picker.at && m.picker.find.trim().len() == 0
+                v.aria("pressed", if here { "true" } else { "false" })
+                v.press("source-${s.id}", if here { "on" } else { "" }, s.label, .Models(.At(s.id.clone()))) { mut v =>
+                    icon(mark_of(s.id), mut v)
+                    if aside {
+                        v.text("span", "name", "called", s.label)
+                        if s.id == m.source && m.can_build() { v.trusted("<i class=\"used\" aria-hidden=\"true\"></i>") }
+                    }
+                }
+            }
+            if aside && m.home.sources.any({ s => !m.registered(s) }) {
+                let adding = !m.shows_models() && m.picker.find.trim().len() == 0
+                v.aria("pressed", if adding { "true" } else { "false" })
+                v.press("source-add", if adding { "on add" } else { "add" }, "Connect another", .Models(.At(""))) { mut v =>
+                    icon("plus", mut v)
+                    v.text("span", "name", "called", "Connect another")
+                }
+            }
+        }
+        v.el("div", "offers", "offers") { mut v => offers(m, aside, mut v) }
+    }
+    if m.can_build() && m.effort().len() > 0 { effort_row(m, mut v) }
 }
 
 priv fn offers(m: Model, aside: bool, mut v: vein.View<Msg>) {

@@ -21,7 +21,7 @@ export function pathWithClaude(home) {
   return `${bin}:${process.env.PATH}`
 }
 
-/// Chooses a model in the panel beside the sidebar, by its exact name.
+/// Chooses a model on the page Models, by its exact name, and goes back to the box.
 export async function chooseModel(page, provider, model) {
   await page.getByRole('button', { name: 'Models', exact: true }).click()
   await page.getByRole('button', { name: provider, exact: true }).click()
@@ -29,7 +29,8 @@ export async function chooseModel(page, provider, model) {
   await search.fill(model)
   await search.press('Enter')
   await page.locator('.model-row.on').waitFor()
-  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await page.locator('[data-key=draft]').waitFor()
 }
 
 const taken = new Set()

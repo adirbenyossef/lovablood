@@ -87,7 +87,7 @@ priv fn home(token: str) -> studio.Home needs { std.sys.Fs, std.sys.Process, std
     // The most recently changed projects come first.
     for id in run(["ls", "-1t", projects_dir()], "", 10).out.lines() {
         if !valid_id(id) || !(std.sys.Fs.exists(own(dir_of(id), "info.json")) ?? false) { continue }
-        h.projects.push(studio.Card { id: id.clone(), name: name_of(dir_of(id), id), preview: preview_of(dir_of(id), id, token) })
+        h.projects.push(studio.Card { id: id.clone(), name: name_of(dir_of(id), id), preview: preview_of(dir_of(id), id, token), lab: kind_at(dir_of(id)) == .Lab })
     }
     h.sources.push(studio.Source { id: CLAUDE_CODE, label: "Claude Code", model: "opus", ready: has_claude_code(), needs_key: false, key_env: "", address: claude_address() })
     for p in providers() {

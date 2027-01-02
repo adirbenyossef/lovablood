@@ -1,7 +1,7 @@
 // Duplicating and deleting a project: what a copy has, what it must not have, what goes, what stays,
 // and when deleting is refused. The bundled example is built, so no model is needed.
 //   node tests/remove.mjs [FOLDER FOR SCREENSHOTS]
-// In the Lab: after a change to cli/leftovers, cli/project, cli/remove
+// In the Lab: after a change to cli/leftovers, cli/project, cli/remove, studio/rows
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -90,7 +90,7 @@ try {
   for (const id of ['duel', 'duel-2']) assert.equal((await post('/api/automations', { op: 'add', new: { project: id, text: 'Look at ' + id, mode: 'chat', every: 'week' } })).status, 200)
   const automations = async () => (await (await post('/api/automations', { op: 'list' })).json()).map(a => a.project)
   await press('Show or hide the sidebar')
-  await page.locator('[data-key=project-duel] button').click()
+  await page.locator('[data-key=project-duel] [data-key=open]').click()
   await page.getByText('Open live app').waitFor()
   await menu('Delete')
   await dialog.getByText('This app is live at https://app-duel.example.run.app', { exact: false }).waitFor()
@@ -145,8 +145,44 @@ try {
   git('duel-2', 'fsck', '--full')
   console.log('ok  deleting asks first, names the project, and takes only its folder and automations')
 
-  await page.locator('[data-key=project-duel-2] button').waitFor()
+  await page.locator('[data-key=project-duel-2] [data-key=open]').waitFor()
   assert.equal(await page.locator('[data-key=project-duel]').count(), 0)
+
+  // The dots beside a project work on that one, at home and in the rail of another project.
+  const row = page.locator(`[data-key=project-${third}]`), options = page.locator('.row-menu')
+  const open = async () => {
+    await row.hover(); await row.locator('.row-more').click(); await options.waitFor()
+    // Nothing cuts it off or lies over it.
+    assert.deepEqual(await options.getByRole('button').evaluateAll(all => all.filter(n => { const r = n.getBoundingClientRect(); return !n.contains(document.elementFromPoint(r.left + 9, r.top + 9)) || !n.contains(document.elementFromPoint(r.right - 9, r.bottom - 9)) }).length), 0)
+  }
+  await open(); await shot('row-menu')
+  const off = await row.locator('.row-more').evaluate(n => { const [a, b] = [n, n.querySelector('i')].map(x => x.getBoundingClientRect()); return [a.left + a.right - b.left - b.right, a.top + a.bottom - b.top - b.bottom] })
+  assert.ok(off.every(x => Math.abs(x) < .5), `the dots are not in the middle of their button: ${off}`)
+  await page.keyboard.press('Escape'); await options.waitFor({ state: 'detached' })
+  assert.ok(await row.locator('.row-more').evaluate(n => n === document.activeElement), 'the focus is not back at the dots')
+  await open(); await options.getByRole('button', { name: 'Rename' }).click()
+  await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.type('From home'); await shot('row-rename'); await page.keyboard.press('Enter')
+  await row.getByText('From home').waitFor()
+  await page.locator('[data-key=project-duel-2] [data-key=open]').click(); await page.locator('.space').waitFor()
+  await open(); await shot('row-menu-rail'); await options.getByRole('button', { name: 'Rename' }).click()
+  // The rail doesn't fold over the field when someone presses elsewhere.
+  await page.mouse.move(900, 20); await page.mouse.click(900, 20); await page.waitForTimeout(700)
+  assert.ok((await row.locator('.row-name').boundingBox()).width > 150, 'the field for the name is squeezed')
+  await row.getByLabel("The project's name").focus()
+  await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.type('From the rail'); await page.keyboard.press('Enter')
+  await until('the new name', async () => (await project(third)).name === 'From the rail')
+  assert.equal((await project('duel-2')).name, 'Duel 2')
+  await open()
+  const [file] = await Promise.all([page.waitForEvent('download'), options.getByRole('button', { name: 'Download the code' }).click()])
+  assert.ok(file.url().endsWith(`/api/p/${third}/export`))
+  await open(); await options.getByRole('button', { name: 'Delete' }).click()
+  await dialog.getByRole('heading', { name: 'Delete From the rail?' }).waitFor()
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' }); await row.waitFor({ state: 'detached' })
+  assert.ok(!existsSync(join(projects, third)) && existsSync(join(projects, 'duel-2')))
+  assert.equal(await page.locator('[data-key=name-spot] [data-key=name]').innerText(), 'Duel 2')
+  console.log('ok  the dots beside a project rename, download and delete it without opening it')
+
   writeFileSync(join(apps, 'f'.repeat(32)), 'of another project')
   writeFileSync(own('kept', 'publish.json'), '{}')
   const name = (await project('kept')).name

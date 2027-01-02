@@ -1,8 +1,9 @@
 /// What the server tells the interface. Both sides use these types, so they can't drift apart.
 namespace studio
 
+/// `lab` is Lovablood's own source, which has one copy.
 @derive(std.Json)
-pub struct Card { pub id: str, pub name: str, pub preview: str = "" }
+pub struct Card { pub id: str, pub name: str, pub preview: str = "", pub lab: bool = false }
 
 /// `address` is where its requests go: only the scheme, the name and the port.
 @derive(std.Json)

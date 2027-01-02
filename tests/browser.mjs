@@ -33,8 +33,8 @@ try {
   await page.getByRole('button', { name: 'Models' }).click()
   await page.getByLabel('Search models and providers').waitFor()
   await shot('models')
-  await page.getByRole('button', { name: 'Close', exact: true }).click()
-  ok('the first screen and the model menu')
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  ok('the first screen and the page for the models')
 
   const began = Date.now()
   await page.getByRole('button', { name: 'An example' }).click()

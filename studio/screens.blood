@@ -21,6 +21,7 @@ pub fn draw(m: Model, mut v: vein.View<Msg>) {
     if m.pages.open.len() > 0 { page(m, mut v) } else if m.at.id.len() == 0 { home(m, mut v) } else { workspace(m, mut v) }
     if m.menu.len() > 0 { v.press("veil", "veil", "Close the menu", .Menu("")) { mut _v => } }
     if m.menu == ASIDE { picker(m, true, mut v) }
+    if m.menu == ROW_MENU { row_menu(m, mut v) }
     if m.signin_open { signin(m, mut v) }
     if m.publish_open || m.closing == "publish" { publish(m, mut v) }
     if m.share_open || m.closing == "share" { share(m, mut v) }
@@ -56,9 +57,7 @@ priv fn shelf(m: Model, mut v: vein.View<Msg>) {
             if m.at.id.len() == 0 { side_item("all-projects", "grid", "Projects", m.browse && m.pages.open.len() == 0, .Browse(true), mut v) }
             side_item("connectors-item", "plug", "Connectors", m.pages.open == "connectors", .Page(.Open("connectors")), mut v)
             side_item("automations-item", "clock", "Automations", m.pages.open == "automations", .Page(.Open("automations")), mut v)
-            // It opens a panel, so it is never the place that someone is at.
-            v.aria("expanded", if m.menu == ASIDE { "true" } else { "false" })
-            v.press("models-item", "side-item i i-spark", "", .Models(.Open(ASIDE.clone()))) { mut v => v.text("span", "label", "", "Models") }
+            side_item("models-item", "spark", "Models", m.pages.open == "models", .Page(.Open("models")), mut v)
         }
         if m.home.projects.len() > 0 {
             v.text("h2", "projects-title", "", "Projects")
@@ -71,6 +70,7 @@ priv fn shelf(m: Model, mut v: vein.View<Msg>) {
                             v.text("span", "label", "", p.name)
                             if p.id == m.at.id && m.at.running { v.trusted("<i class=\"busy-dot\" aria-hidden=\"true\"></i>") }
                         }
+                        row_end(m, p, mut v)
                     }
                 }
             }
@@ -177,6 +177,10 @@ priv fn home(m: Model, mut v: vein.View<Msg>) {
         let mine = if m.tab.len() > 0 { m.tab == "mine" } else { m.home.projects.len() > 0 }
         let class = if m.browse { "home browse" } else { "home" }
         if !sure { class.push(" unsure") } else if !mine { class.push(" examples") }
+        if !m.browse {
+            v.aria("hidden", "true")
+            v.el("div", "sky", "sky") { mut v => v.trusted("<div><i></i><i></i><i></i><i></i></div>") }
+        }
         v.el("main", "home", class) { mut v =>
             if m.open_question() is .Some(q) { v.el("div", "home-ask", "home-ask") { mut v => question(m, q, mut v) } }
             if m.getting && !m.git_open { v.text("p", "getting", "hint home-ask", "Getting the project. This can take up to a minute.") }
@@ -884,20 +888,23 @@ priv fn share(m: Model, mut v: vein.View<Msg>) {
 
 /// Asks before a project is deleted, or says why it can't be now.
 priv fn confirm_delete(m: Model, mut v: vein.View<Msg>) {
+    let (p, closed) = (m.doomed(), m.rows.gone.id.len() > 0)
     v.el("div", "delete-back", "back") { mut v =>
-        v.dialog("delete-box", "models", "Delete ${m.at.name}?", .AskDelete(false)) { mut v =>
-            v.text("h2", "delete-title", "", "Delete ${m.at.name}?")
-            if m.at.running { v.text("p", "busy", "note", "Lovablood is working on this project. Stop the work or wait until it ends, then delete it.") }
-            else if m.at.live.len() > 0 { v.text("p", "online", "note", "This app is live at ${m.at.live}. Take it offline first: press Publish, then Take it offline.") }
-            else if m.at.timer_left { v.text("p", "timer", "note", "The timer of this app is still in your Google Cloud and may cost money. Press Publish, then Delete the timer. After that you can delete the project.") }
+        v.dialog("delete-box", "models", "Delete ${p.name}?", .AskDelete(false)) { mut v =>
+            v.text("h2", "delete-title", "", "Delete ${p.name}?")
+            if p.running { v.text("p", "busy", "note", "Lovablood is working on this project. Stop the work or wait until it ends, then delete it.") }
+            else if p.live.len() > 0 { v.text("p", "online", "note", "This app is live at ${p.live}. Take it offline first: press Publish, then Take it offline.") }
+            else if p.timer_left { v.text("p", "timer", "note", "The timer of this app is still in your Google Cloud and may cost money. Press Publish, then Delete the timer. After that you can delete the project.") }
             else {
                 v.text("p", "goes", "", "This deletes the app with all its versions, the conversation, attached files and preview data. Its automations and the keys saved for it on this computer go too. It can't be undone.")
-                leftovers(m, mut v)
-                v.text("p", "stays", "hint", if m.at.stays.len() > 0 { m.at.stays.clone() } else { "Copies you made or downloaded stay." })
+                if !closed { leftovers(m, mut v) }
+                else if p.left.len() > 0 { v.text("p", "left", "note", "Publishing left things in your Google Cloud, which may cost money. Open the project to delete them first.") }
+                v.text("p", "stays", "hint", if p.stays.len() > 0 { p.stays.clone() } else { "Copies you made or downloaded stay." })
             }
             note(m.delete_note, mut v)
             v.el("div", "delete-row", "row") { mut v =>
                 v.button("delete-cancel", "quiet", "Cancel", .AskDelete(false))
+                if closed && (!m.can_delete() || p.left.len() > 0) { v.button("delete-open", "pill", "Open the project", .OpenProject(p.id.clone())) }
                 if m.can_delete() { v.button("delete-project", "pill blood", if m.busy { "Deleting..." } else { "Delete" }, .Delete) }
             }
         }

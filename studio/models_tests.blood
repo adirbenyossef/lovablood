@@ -51,7 +51,29 @@ test "looking at a provider chooses nothing, and a press on a model does" {
     assert c.wire[0].a == "choice" && c.wire[0].b == "openai gpt-x"
 }
 
-test "the panel beside the sidebar stays open after a choice" {
+test "Models in the sidebar is a page, which stays after a choice" {
+    let m = two_providers()
+    let c = vein.Cmds.new<Msg>()
+    on_page(mut m, .Open("models"), mut c)
+    assert m.pages.open == "models" && m.menu.len() == 0 && c.wire.any({ w => w.b == "/api/models" })
+    let _ = models_do(mut m, .Take("openai", "gpt-x"), "")
+    assert m.pages.open == "models" && m.source == "openai"
+    let shown = screen_of(m)
+    assert shown.contains("<h1") && shown.contains("Search models and providers") && !shown.contains("role=\"dialog\"")
+}
+
+test "a request that was begun is still there after a look at the models" {
+    let m = two_providers()
+    m.draft = "a clock"
+    let c = vein.Cmds.new<Msg>()
+    on_page(mut m, .Open("models"), mut c)
+    on(mut m, .GoHome, mut c)
+    assert m.pages.open.len() == 0 && m.draft == "a clock"
+    on(mut m, .GoHome, mut c)
+    assert m.draft.len() == 0
+}
+
+test "the window over a project stays open after a choice" {
     let m = two_providers()
     let _ = models_do(mut m, .Open(ASIDE.clone()), "")
     let _ = models_do(mut m, .Take("openai", "gpt-x"), "")
