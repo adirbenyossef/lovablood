@@ -50,7 +50,9 @@ try {
 
   await press('More'); await press('Database')
   await page.getByRole('cell', { name: 'New court booked' }).waitFor()
-  await page.locator('tr', { hasText: 'New court' }).getByRole('button', { name: 'Edit this row' }).click()
+  // From the keyboard: the form comes above the table, and the focus has to go with it.
+  await page.locator('tr', { hasText: 'New court' }).getByRole('button', { name: 'Edit this row' }).press('Enter')
+  await page.waitForFunction(() => document.activeElement.ariaLabel === 'text')
   await page.getByLabel('text', { exact: true }).fill('New court booked for Sunday')
   await shot('panel-database')
   await press('Save')

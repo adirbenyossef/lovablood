@@ -327,7 +327,8 @@ pub fn on_data(mut m: Model, move msg: DataMsg, mut cmds: vein.Cmds<Msg>) {
         .Edit(id) => {
             m.vault.note = ""
             let r = row_to_edit(m.vault.rows, id)
-            cmds.focus_if_lost(if r.cells.len() > 0 { "f-${r.cells[0].key}" } else { "save-row" })
+            // Also when the pencil stays: the form comes above the table, far from it in a long one.
+            cmds.focus(if r.cells.len() > 0 { "f-${r.cells[0].key}" } else { "save-row" })
             m.vault.form = .Some(r)
         }
         .Cell(i, text) => {

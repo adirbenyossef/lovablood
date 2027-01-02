@@ -55,7 +55,7 @@ Until this is released, the installer and `lob update` take the newest code.
 
 **Around it**
 
-- Use it with the keyboard alone. A screen reader hears when the work starts, ends or fails, and text and fields have more contrast in light and dark.
+- Use it with the keyboard alone. A screen reader hears when the work starts, ends or fails, and text and fields have more contrast in light and dark. Editing a row of the database takes you to its fields.
 - With a screen reader, an element in the preview can be selected with the arrow keys, versions and choices have clear names, and the words of a window are said when they change.
 - With the screen reader Orca, the arrow keys also go to the app when you point at something in it or comment on it, and each element is said.
 - Connectors to MCP servers, and automations at a time you choose.
