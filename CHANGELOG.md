@@ -41,7 +41,7 @@ Until this is released, the installer and `lob update` take the newest code.
 - The visitor's date, random choices, an icon for a phone's home screen, and a page in the sitemap for each row.
 - Lists that show by themselves what other people change, some seconds later.
 - Jobs: a daily summary by email, reminders, and deleting old rows.
-- Screens for its data, people, files, visits, search engines and security. Tables go out as CSV and come in from one. A row changed by hand keeps its kinds: a text where the column holds numbers is refused, because the app could then read none of its rows. A text has a field of several lines there and keeps its line breaks. Shift+Enter starts a new line, and on a phone Enter does. There the box for a request also takes several lines, and the arrow sends it. Deleting the only row on the last page of a table shows the page before it, not "Loading..." for good.
+- Screens for its data, people, files, visits, search engines and security. Tables go out as CSV and come in from one. A row changed by hand keeps its kinds: a text where the column holds numbers is refused, because the app could then read none of its rows. A text has a field of several lines there and keeps its line breaks. Shift+Enter starts a new line, and on a phone Enter does. There the box for a request also takes several lines, and the arrow sends it. Deleting the only row on the last page of a table shows the page before it, not "Loading..." for good. A double click or a second Enter on Save adds a new row once, not twice.
 - A backup of an app's data in one file, which can be put back or opened in the preview.
 
 **Keep it, move it, publish it**

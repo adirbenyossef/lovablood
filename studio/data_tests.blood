@@ -453,3 +453,51 @@ test "a private app says what it can't do before the person tries" {
     assert drawn(m).contains("Stripe can't reach it") || drawn(m).contains("Stripe can&#39;t reach it")
     assert !drawn(m).contains("/_stripe")
 }
+
+priv fn saved(mut m: Model) -> u64 {
+    let c = vein.Cmds.new<Msg>()
+    on(mut m, .Data(.SaveRow), mut c)
+    sent(c).len()
+}
+
+test "a second Save does not send the same new row again" {
+    let m = Model { section: "database", pane: .More }
+    m.at.id = "x"
+    m.vault.loaded = true
+    m.vault.table = "items"
+    m.vault.overview = Overview { tables: [TableInfo { name: "items", rule: "Site", rows: 1 }] }
+    m.vault.rows = read_rows("[{\"id\":\"a\",\"name\":\"Rice\"}]")
+    let c = vein.Cmds.new<Msg>()
+    on(mut m, .Data(.Edit("")), mut c)
+    on(mut m, .Data(.Cell(0, "Salt")), mut c)
+    assert saved(mut m) == 1
+    // What was wrong with the row in between is not said any longer.
+    m.vault.note = "not a whole number"
+    assert saved(mut m) == 0 && m.vault.note == ""
+    // Another new row can go at once.
+    on(mut m, .Data(.Cell(0, "Oil")), mut c)
+    assert saved(mut m) == 1 && saved(mut m) == 0
+    // Lost: what was typed is still there, and goes again.
+    let lost = vein.Cmds.new<Msg>()
+    lost.reply = vein.Reply { status: 0, body: "" }
+    on(mut m, .Data(.Changed(false, m.asking())), mut lost)
+    assert row_json(m.vault.form.clone() ?? Row { id: "", cells: [] })? == "{\"name\":\"Oil\"}"
+    assert saved(mut m) == 1
+    // An answer that belongs to an earlier screen is dropped, and keeps nobody waiting.
+    m.visit += 1
+    assert saved(mut m) == 1
+    // So can the same row in another table.
+    m.vault.table = "notes"
+    assert saved(mut m) == 1 && saved(mut m) == 0
+    m.vault.table = "items"
+    // Once it is in, the same row can be added on purpose.
+    let done = vein.Cmds.new<Msg>()
+    done.reply = vein.Reply { status: 200, body: "{}" }
+    on(mut m, .Data(.Changed(false, m.asking())), mut done)
+    on(mut m, .Data(.Edit("")), mut c)
+    on(mut m, .Data(.Cell(0, "Oil")), mut c)
+    assert saved(mut m) == 1
+    // A row that is there already is saved each time.
+    on(mut m, .Data(.Edit("a")), mut c)
+    assert saved(mut m) == 1 && saved(mut m) == 1
+}

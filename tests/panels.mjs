@@ -68,6 +68,47 @@ try {
   await page.getByRole('cell', { name: 'Added by hand' }).waitFor()
   console.log('ok  rows are shown, edited, added, and deleted on the second click')
 
+  // A new row that is on its way is not sent again, and one that is lost keeps what was typed.
+  let lose = false
+  const data = `**/api/p/${id}/data/preview`
+  await page.route(data, async route => {
+    if (!route.request().postData()?.includes('"op":"insert"')) return route.continue()
+    if (lose) { lose = false; return route.abort() }
+    await new Promise(done => setTimeout(done, 1000))
+    await route.continue()
+  })
+  const added = async text => {
+    await page.getByRole('cell', { name: text }).first().waitFor()
+    await page.waitForTimeout(500)
+    return (await (await post(`/api/p/${id}/data/preview`, { op: 'rows', table: 'posts' })).json()).filter(r => r.text === text).length
+  }
+  const field = page.getByLabel('text', { exact: true }), save = page.getByRole('button', { name: 'Save', exact: true })
+  await press('Add a row')
+  await field.fill('Pressed twice')
+  await save.dblclick()
+  assert.equal(await added('Pressed twice'), 1, 'a double click on Save added the row twice')
+  await press('Add a row')
+  await field.fill('Entered twice')
+  await field.press('Enter')
+  await page.keyboard.press('Enter')
+  assert.equal(await added('Entered twice'), 1, 'two presses of Enter added the row twice')
+  lose = true
+  await press('Add a row')
+  await field.fill('Lost once')
+  // With the keyboard alone: the focus comes back to the field, and leaves with the form once the row is in.
+  await field.press('Enter')
+  await page.getByText("Lovablood isn't running").waitFor()
+  assert.equal(await field.inputValue(), 'Lost once')
+  await page.waitForFunction(() => document.activeElement.ariaLabel === 'text')
+  await page.keyboard.press('Enter')
+  assert.equal(await added('Lost once'), 1)
+  await page.waitForFunction(() => document.activeElement.tagName === 'H2')
+  await page.unroute(data)
+  // The parts below count the rows of this table.
+  const mine = ['Pressed twice', 'Entered twice', 'Lost once']
+  for (const r of await (await post(`/api/p/${id}/data/preview`, { op: 'rows', table: 'posts' })).json()) if (mine.includes(r.text)) await post(`/api/p/${id}/data/preview`, { op: 'delete', table: 'posts', id: r.id })
+  console.log('ok  a double click or a second Enter adds a new row once, and a lost save can be tried again')
+
   // A number that was saved as a text before keeps the app from reading the table, and can be put right.
   const posts = async a => (await post(`/api/p/${id}/data/preview`, { table: 'posts', ...a })).json()
   const stars = async () => (await posts({ op: 'rows' })).filter(r => 'stars' in r).map(r => r.stars).sort()
