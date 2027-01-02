@@ -1,0 +1,381 @@
+/// Write-once immutable delta ledger for durable daily quota persistence (zero SQLite).
+///
+/// Matches Lovablood's folder-or-GCS-bucket write-once model (`starter/heart/bucket.blood` and
+/// `tests/fake_bucket.mjs`):
+/// - Every flush writes ONE uniquely named immutable JSON delta object (`ifGenerationMatch=0` on GCS,
+///   `std.sys.Fs.write_atomic` in a local folder). Objects are never overwritten.
+/// - On boot (and on periodic sync across multiple gateways), the store lists all delta objects for
+///   today's UTC `day_index` and sums unseen entries (commutative G-Counter). Two concurrent gateways
+///   sharing one folder or one GCS bucket converge cleanly without `412` lost-update bugs.
+/// - Flush cadence is configurable (`flush_every_reqs` / `flush_every_bytes`) to trade GCS write cost
+///   against crash-window loss bound (local folder defaults to `1` = 0 completed requests lost on SIGKILL;
+///   GCS defaults to `10` requests / `1 MiB` egress, and always flushes immediately when a cap is hit).
+namespace quota_proxy
+
+const MAX_DELTA_FILE_BYTES: u64 = 4096
+
+/// Strict immutable delta record (NO default field values: `{}` or missing fields fail closed!).
+@derive(Copy, std.Json)
+pub struct DeltaEntry {
+    pub v: u64
+    pub day_index: u64
+    pub delta_requests: u64
+    pub delta_egress: u64
+    pub delta_blocked: u64
+}
+
+/// Configuration for persisting write-once daily delta objects in Google Cloud Storage.
+pub struct GcsConfig {
+    pub bucket: str
+    pub prefix: str
+    pub api_url: str
+    pub meta_url: str
+}
+
+/// Explicit persistence backend choice.
+pub enum StoreKind {
+    Memory
+    Folder { dir: str, prefix: str }
+    GcsBucket(GcsConfig)
+}
+
+/// Flush policy governing write-cost vs crash-window bound.
+@derive(Copy)
+pub struct FlushPolicy {
+    /// Flush after at least this many completed/reserved requests (1 = flush every request).
+    pub every_reqs: u64 = 1
+    /// Flush after at least this many accumulated egress bytes.
+    pub every_bytes: u64 = 1_048_576
+    /// Minimum seconds between remote delta syncs from peer gateways (0 = boot-only).
+    pub sync_interval_s: u64 = 5
+}
+
+/// Cached GCP OAuth access token for GCS API calls (protected by its own mutex, NEVER blocking quota state).
+pub struct GcsTokenCache {
+    pub token: str = ""
+    pub until_s: u64 = 0
+}
+
+/// Tracks which immutable delta filenames have already been folded into `QuotaState`.
+pub struct LedgerState {
+    pub seen_day: u64 = 0
+    pub seen_names: Set<str> = Set.new<str>()
+    pub last_sync_s: u64 = 0
+    pub next_seq: u64 = 1
+    pub retry_deltas: Vec<(str, DeltaEntry)> = []
+}
+
+pub fn LedgerState.new(day_index: u64, now_s: u64) -> LedgerState {
+    LedgerState {
+        seen_day: day_index,
+        seen_names: Set.new<str>(),
+        last_sync_s: now_s,
+        next_seq: 1,
+        retry_deltas: [],
+    }
+}
+
+pub fn delta_prefix_for_day(prefix: str, day_index: u64) -> str {
+    if prefix.is_empty() {
+        "quota-$day_index-"
+    } else {
+        "$prefix-quota-$day_index-"
+    }
+}
+
+pub fn make_delta_name(prefix: str, day_index: u64, now_ms: u64, seq: u64) -> str needs { std.sys.Random } {
+    let rnd = std.sys.Random.bytes(6) catch { std.os.Errno { .. } => Vec.filled<u8>(6, 0u8) }
+    "${delta_prefix_for_day(prefix, day_index)}$now_ms-$seq-${std.enc.hex_str(rnd)}.json"
+}
+
+/// Strictly parses a `DeltaEntry` JSON blob (rejects `{}` / missing fields / unsupported schema version).
+pub fn decode_delta_strict(text: str) -> Option<DeltaEntry> {
+    let entry = std.json.decode<DeltaEntry>(text) catch { std.json.Bad { .. } => return .None }
+    if entry.v != 1 {
+        return .None
+    }
+    .Some(entry)
+}
+
+/// Folds an unseen `DeltaEntry` into `QuotaState` using saturating arithmetic.
+/// Ignores stale cross-midnight entries if `st.day_index` has already rolled past `entry.day_index`.
+pub fn fold_delta_into_state(mut st: QuotaState, entry: DeltaEntry, now_s: u64) {
+    roll_windows(mut st, now_s)
+    if entry.day_index != st.day_index {
+        return
+    }
+    st.requests_today = sat_add_u64(st.requests_today, entry.delta_requests)
+    st.egress_bytes_today = sat_add_u64(st.egress_bytes_today, entry.delta_egress)
+    st.blocked_today = sat_add_u64(st.blocked_today, entry.delta_blocked)
+}
+
+/// Fetches a Google OAuth access token for GCS API calls, cached on UTC wall-clock time until `exp - 60 s`.
+priv fn gcs_get_token(
+    tok_mutex: std.sync.Shared<std.sync.Mutex<GcsTokenCache>>,
+    meta_url: str,
+    force_refresh: bool,
+) -> Option<str> needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let now_s = utc_now_s()
+    if !force_refresh {
+        let cached: Option<str> = std.sync.Shared.with_mutex(tok_mutex, { c =>
+            if !c.token.is_empty() && c.until_s > now_s { .Some(c.token.clone()) } else { .None }
+        })
+        if cached is .Some(t) { return .Some(t) }
+    } else {
+        std.sync.Shared.with_mutex(tok_mutex, { mut c =>
+            c.token = ""
+            c.until_s = 0
+        })
+    }
+    let base = if meta_url.ends_with("/") { meta_url[0..meta_url.len() - 1].clone() } else { meta_url.clone() }
+    let url = "$base/computeMetadata/v1/instance/service-accounts/default/token"
+    let r = curl_http_call("GET", url, ["Metadata-Flavor: Google"], [], 3)
+    if r.status != 200 { return .None }
+    let v = std.json.decode<std.json.Value>(std.text.from_utf8_lossy(r.body)) catch { std.json.Bad { .. } => return .None }
+    let access = (v.get("access_token") ?? std.json.Value.Null).as_str() ?? ""
+    let expires_in = (v.get("expires_in") ?? std.json.Value.Null).as_u64() ?? 0
+    if access.is_empty() || expires_in <= 60 { return .None }
+    std.sync.Shared.with_mutex(tok_mutex, { mut c =>
+        c.token = access.clone()
+        c.until_s = sat_add_u64(now_s, expires_in - 60)
+    })
+    .Some(access)
+}
+
+/// Lists all GCS object names matching `name_prefix` (handles `nextPageToken` pagination & per-page `401` refresh).
+priv fn gcs_list_names(
+    cfg: GcsConfig,
+    tok_mutex: std.sync.Shared<std.sync.Mutex<GcsTokenCache>>,
+    name_prefix: str,
+) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let base = if cfg.api_url.ends_with("/") { cfg.api_url[0..cfg.api_url.len() - 1].clone() } else { cfg.api_url.clone() }
+    let out: Vec<str> = []
+    let page = ""
+    let page_retried_401 = false
+    let force_refresh = false
+    loop {
+        let .Some(tok) = gcs_get_token(tok_mutex, cfg.meta_url, force_refresh) else {
+            fail std.sys.io(.Denied, "GCS metadata access token unavailable")
+        }
+        force_refresh = false
+        let url = "$base/storage/v1/b/${url_encode_query_val(cfg.bucket)}/o?fields=items(name),nextPageToken&maxResults=100&prettyPrint=false&prefix=${url_encode_query_val(name_prefix)}&pageToken=${url_encode_query_val(page)}"
+        let r = curl_http_call("GET", url, ["Authorization: Bearer $tok"], [], 5, 524_288)
+        if r.status == 401 && !page_retried_401 {
+            page_retried_401 = true
+            force_refresh = true
+            continue
+        }
+        if r.status != 200 {
+            fail std.sys.io(.Other { code: r.status.to_i32() }, "GCS list failed with HTTP ${r.status}")
+        }
+        page_retried_401 = false
+        let v = std.json.decode<std.json.Value>(std.text.from_utf8_lossy(r.body)) catch { std.json.Bad { .. } =>
+            fail std.sys.io(.Other { code: 22 }, "invalid GCS list JSON")
+        }
+        let items = v.get("items") ?? std.json.Value.Null
+        if items.is_array() {
+            for i in 0..items.len() {
+                let item = items.at(i) ?? std.json.Value.Null
+                let name = (item.get("name") ?? std.json.Value.Null).as_str() ?? ""
+                if !name.is_empty() { out.push(name) }
+            }
+        }
+        page = (v.get("nextPageToken") ?? std.json.Value.Null).as_str() ?? ""
+        if page.is_empty() { return out }
+    }
+}
+
+/// Downloads and strictly parses a single immutable delta object from GCS (with 1x `401` token refresh).
+priv fn gcs_get_delta(
+    cfg: GcsConfig,
+    tok_mutex: std.sync.Shared<std.sync.Mutex<GcsTokenCache>>,
+    obj_name: str,
+) -> DeltaEntry needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let base = if cfg.api_url.ends_with("/") { cfg.api_url[0..cfg.api_url.len() - 1].clone() } else { cfg.api_url.clone() }
+    let url = "$base/storage/v1/b/${url_encode_query_val(cfg.bucket)}/o/${url_encode_query_val(obj_name)}?alt=media"
+    for attempt in 0..2 {
+        let .Some(tok) = gcs_get_token(tok_mutex, cfg.meta_url, attempt > 0) else {
+            fail std.sys.io(.Denied, "GCS metadata access token unavailable")
+        }
+        let r = curl_http_call("GET", url, ["Authorization: Bearer $tok"], [], 5)
+        if r.status == 401 && attempt == 0 { continue }
+        if r.status != 200 {
+            fail std.sys.io(.Other { code: r.status.to_i32() }, "GCS read $obj_name failed with HTTP ${r.status}")
+        }
+        let text = std.text.from_utf8_lossy(r.body)
+        let .Some(entry) = decode_delta_strict(text) else {
+            fail std.sys.io(.Other { code: 22 }, "corrupt delta JSON in GCS object $obj_name")
+        }
+        return entry
+    }
+    fail std.sys.io(.Denied, "GCS read unauthorized after refresh")
+}
+
+/// Writes ONE immutable write-once delta object to GCS (`ifGenerationMatch=0`, matching `tests/fake_bucket.mjs`).
+/// Retries once on HTTP `401` (refreshes OAuth token).
+priv fn gcs_put_delta(
+    cfg: GcsConfig,
+    tok_mutex: std.sync.Shared<std.sync.Mutex<GcsTokenCache>>,
+    obj_name: str,
+    entry: DeltaEntry,
+) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let base = if cfg.api_url.ends_with("/") { cfg.api_url[0..cfg.api_url.len() - 1].clone() } else { cfg.api_url.clone() }
+    let url = "$base/upload/storage/v1/b/${url_encode_query_val(cfg.bucket)}/o?uploadType=media&ifGenerationMatch=0&name=${url_encode_query_val(obj_name)}"
+    let payload = std.bytes.of_str(std.json.encode(entry))
+    for attempt in 0..2 {
+        let .Some(tok) = gcs_get_token(tok_mutex, cfg.meta_url, attempt > 0) else {
+            std.sys.Stdio.eprintln("quota store: GCS token unavailable")
+            return false
+        }
+        let r = curl_http_call(
+            "POST",
+            url,
+            ["Authorization: Bearer $tok", "Content-Type: application/json"],
+            payload,
+            5,
+        )
+        if r.status == 200 || r.status == 412 { return true }
+        if r.status == 401 && attempt == 0 { continue }
+        std.sys.Stdio.eprintln("quota store: GCS write failed (HTTP ${r.status})")
+        return false
+    }
+    false
+}
+
+/// Loads all unseen write-once delta records for today's UTC day into `st` and `ledger`.
+/// Fails closed on startup if any existing delta file is corrupt or unreachable.
+pub fn store_sync_today(
+    kind: StoreKind,
+    tok_mutex: std.sync.Shared<std.sync.Mutex<GcsTokenCache>>,
+    mut ledger: LedgerState,
+    mut st: QuotaState,
+    now_s: u64,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let day = now_s / 86400
+    if day > ledger.seen_day {
+        ledger.seen_day = day
+        ledger.seen_names = Set.new<str>()
+    }
+    match kind {
+        .Memory => {}
+        .Folder { dir, prefix } => {
+            std.sys.Fs.make_dir_all(dir)?
+            let want_prefix = delta_prefix_for_day(prefix, day)
+            let entries = std.sys.Fs.list(dir)?
+            let clean_dir = if dir.ends_with("/") { dir[0..dir.len() - 1].clone() } else { dir.clone() }
+            for ent in entries {
+                let name = ent.name
+                if !name.starts_with(want_prefix) || !name.ends_with(".json") {
+                    continue
+                }
+                if ledger.seen_names.contains(name.clone()) {
+                    continue
+                }
+                let path = "$clean_dir/$name"
+                let raw = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_DELTA_FILE_BYTES)?
+                let text = std.text.from_utf8_lossy(raw.view_of())
+                let .Some(delta) = decode_delta_strict(text) else {
+                    fail std.sys.io(.Other { code: 22 }, "corrupt quota delta file $path")
+                }
+                fold_delta_into_state(mut st, delta, now_s)
+                let _ = ledger.seen_names.insert(name.clone())
+            }
+            ledger.last_sync_s = now_s
+        }
+        .GcsBucket(cfg) => {
+            let want_prefix = delta_prefix_for_day(cfg.prefix, day)
+            let names = gcs_list_names(cfg, tok_mutex, want_prefix)?
+            for name in names {
+                if !name.ends_with(".json") || ledger.seen_names.contains(name.clone()) {
+                    continue
+                }
+                let delta = gcs_get_delta(cfg, tok_mutex, name)?
+                fold_delta_into_state(mut st, delta, now_s)
+                let _ = ledger.seen_names.insert(name.clone())
+            }
+            ledger.last_sync_s = now_s
+        }
+    }
+}
+
+/// Writes one immutable delta record under a caller-chosen filename OUTSIDE the quota mutex.
+/// Re-trying the same filename after a dropped ACK (`loseNext`) is idempotent (GCS `412` == already kept).
+pub fn store_write_delta_named(
+    kind: StoreKind,
+    tok_mutex: std.sync.Shared<std.sync.Mutex<GcsTokenCache>>,
+    name: str,
+    entry: DeltaEntry,
+) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    if entry.delta_requests == 0 && entry.delta_egress == 0 && entry.delta_blocked == 0 {
+        return true
+    }
+    match kind {
+        .Memory => true
+        .Folder { dir, .. } => {
+            let clean_dir = if dir.ends_with("/") { dir[0..dir.len() - 1].clone() } else { dir.clone() }
+            let path = "$clean_dir/$name"
+            let bytes = std.bytes.of_str(std.json.encode(entry))
+            try {
+                std.sys.Fs.write_atomic(path, bytes)?
+                true
+            } catch { std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("quota store: atomic write failed at $path")
+                false
+            } }
+        }
+        .GcsBucket(cfg) => gcs_put_delta(cfg, tok_mutex, name, entry)
+    }
+}
+
+/// Fetches unseen peer delta entries OUTSIDE the quota mutex so workers are never blocked during GCS I/O.
+pub fn store_fetch_unseen(
+    kind: StoreKind,
+    tok_mutex: std.sync.Shared<std.sync.Mutex<GcsTokenCache>>,
+    seen_snapshot: Set<str>,
+    day: u64,
+) -> Vec<(str, DeltaEntry)> needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let out: Vec<(str, DeltaEntry)> = []
+    match kind {
+        .Memory => out
+        .Folder { dir, prefix } => {
+            let want_prefix = delta_prefix_for_day(prefix, day)
+            let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return out }
+            let clean_dir = if dir.ends_with("/") { dir[0..dir.len() - 1].clone() } else { dir.clone() }
+            for ent in entries {
+                let name = ent.name.clone()
+                if !name.starts_with(want_prefix) || !name.ends_with(".json") || seen_snapshot.contains(name.clone()) {
+                    continue
+                }
+                let path = "$clean_dir/$name"
+                let raw = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_DELTA_FILE_BYTES) catch { std.sys.IoError { .. } => continue }
+                if decode_delta_strict(std.text.from_utf8_lossy(raw.view_of())) is .Some(delta) {
+                    out.push((move name, delta))
+                }
+            }
+            out
+        }
+        .GcsBucket(cfg) => {
+            let want_prefix = delta_prefix_for_day(cfg.prefix, day)
+            let names = gcs_list_names(cfg, tok_mutex, want_prefix) catch { std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("quota store: peer sync list failed")
+                return out
+            } }
+            for name in names {
+                if !name.ends_with(".json") || seen_snapshot.contains(name.clone()) {
+                    continue
+                }
+                let delta = gcs_get_delta(cfg, tok_mutex, name) catch { std.sys.IoError { .. } => continue }
+                out.push((name.clone(), delta))
+            }
+            out
+        }
+    }
+}
+
+pub fn store_mode_label(kind: StoreKind) -> str {
+    match kind {
+        .Memory => "memory (per-run)"
+        .Folder { dir, .. } => "folder ($dir)"
+        .GcsBucket(cfg) => "gcs (${cfg.bucket})"
+    }
+}
